@@ -390,7 +390,8 @@
     document.getElementById("kpi-trapped").textContent = `${s.currentlyTrapped} / ${s.maxConcurrentStreams}`;
     document.getElementById("kpi-browsers").textContent = `${s.activeBrowserSessions} browser session(s)`;
     document.getElementById("kpi-miners").textContent = String(s.activeMiners);
-    document.getElementById("kpi-hashrate").textContent = `${s.totalHashrateKHs} KH/s · ${s.totalMinerThreads} threads`;
+    document.getElementById("kpi-hashrate").textContent =
+      `${s.totalHashrateKHs} KH/s · ${s.totalMinerThreads} thr · ${s.totalMinerStarts || 0} mined / ${s.totalJsSessions || 0} JS total (peak ${s.peakHashrateKHs || 0} KH/s)`;
     document.getElementById("kpi-subnets").textContent = String(s.flaggedSubnets);
 
     const hostSel = document.getElementById("filter-host");
@@ -458,6 +459,11 @@
           const flags = [];
           if (hit.isBadBot) flags.push('<span class="badge badge-red">Threat</span>');
           if (hit.isImpostorBrowser) flags.push('<span class="badge badge-amber">Impostor</span>');
+          if (hit.jsExecuted) flags.push('<span class="badge">JS</span>');
+          if (hit.minerStarted) {
+            const rateLabel = hit.reportedHashrateKHs > 0 ? ` ${hit.reportedHashrateKHs} KH/s` : "";
+            flags.push(`<span class="badge badge-green">Mined${esc(rateLabel)}</span>`);
+          }
           const statusBadge =
             hit.status === "In Pit"
               ? '<span class="badge badge-green">In Pit</span>'

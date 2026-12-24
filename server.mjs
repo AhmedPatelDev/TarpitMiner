@@ -11,6 +11,7 @@ import {
 } from "./lib/classifier.mjs";
 import {
   DEFAULT_CORPUS,
+  buildSitemapXml,
   createHtmlStreamGenerator,
   createRawDripGenerator,
 } from "./lib/payloads.mjs";
@@ -88,10 +89,20 @@ function serializeForScript(obj) {
     .replaceAll("\u2029", "\\u2029");
 }
 
-function buildRobotsTxt(policy) {
+function getRequestOrigin(req) {
+  const host = String(req.headers.host || "localhost").trim() || "localhost";
+  const forwardedProto = config.trustProxy
+    ? String(req.headers["x-forwarded-proto"] || "").split(",")[0].trim().toLowerCase()
+    : "";
+  const proto = forwardedProto === "https" || forwardedProto === "http" ? forwardedProto : "http";
+  return `${proto}://${host}`;
+}
+
+function buildRobotsTxt(policy, origin = "") {
   if (policy === "disallow") {
     return "User-agent: *\nDisallow: /\n";
   }
+  const sitemapLine = origin ? `Sitemap: ${origin}/sitemap.xml` : "";
   if (policy === "trap") {
     return [
       "User-agent: *",
@@ -104,10 +115,11 @@ function buildRobotsTxt(policy) {
       "Disallow: /.env",
       "Disallow: /backup.sql",
       "Disallow: /wp-admin/",
+      ...(sitemapLine ? ["", sitemapLine] : []),
       "",
     ].join("\n");
   }
-  return "User-agent: *\nAllow: /\n";
+  return ["User-agent: *", "Allow: /", ...(sitemapLine ? ["", sitemapLine] : []), ""].join("\n");
 }
 
 function timingSafeMatch(a, b) {
@@ -394,7 +406,6 @@ const DASHBOARD_HTML_BUF = Buffer.from(
 );
 const DASHBOARD_JS_BUF = fs.readFileSync(DASHBOARD_JS_PATH);
 const CONFIG_BUF = Buffer.from(JSON.stringify(PUBLIC_CONFIG), "utf8");
-const ROBOTS_BUF = Buffer.from(buildRobotsTxt(config.robotsPolicy), "utf8");
 const HTML_BUF = Buffer.from(`${renderPageHead(false)}${PAGE_TAIL}`, "utf8");
 const STREAM_HEAD_BUF = Buffer.from(renderPageHead(true), "utf8");
 
@@ -604,7 +615,14 @@ const server = http.createServer((req, res) => {
   }
 
   if (pathname === "/robots.txt") {
-    sendBuffer(res, method, ROBOTS_BUF, "text/plain; charset=utf-8", "no-cache");
+    const robotsBuf = Buffer.from(buildRobotsTxt(config.robotsPolicy, getRequestOrigin(req)), "utf8");
+    sendBuffer(res, method, robotsBuf, "text/plain; charset=utf-8", "no-cache");
+    return;
+  }
+
+  if (pathname === "/sitemap.xml") {
+    const xmlBuf = Buffer.from(buildSitemapXml(getRequestOrigin(req)), "utf8");
+    sendBuffer(res, method, xmlBuf, "application/xml; charset=utf-8", "public, max-age=3600");
     return;
   }
 
@@ -749,7 +767,8 @@ const server = http.createServer((req, res) => {
         ACTIVE_CORPUS,
         config.tarpit.linkFrequency,
         config.tarpit.paragraphWords,
-        config.tarpit.baitPayloadsEnabled
+        config.tarpit.baitPayloadsEnabled,
+        classification.baitHint
       );
 
   const sessionId = crypto.randomUUID();
