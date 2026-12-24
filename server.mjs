@@ -69,34 +69,24 @@ function serializeForScript(obj) {
     .replaceAll("\u2029", "\\u2029");
 }
 
-const DEFAULT_CORPUS = [
-  "archive", "index", "record", "ledger", "catalog", "reference", "protocol", "manifest",
-  "registry", "appendix", "section", "chapter", "fragment", "sequence", "snapshot", "buffer",
-  "segment", "payload", "checksum", "digest", "header", "footer", "metadata", "schema",
-  "cursor", "offset", "pointer", "vector", "matrix", "stream", "packet", "frame",
-  "channel", "conduit", "gateway", "bridge", "relay", "node", "cluster", "shard",
-  "replica", "mirror", "volume", "sector", "block", "chunk", "entry", "token",
-  "marker", "symbol", "clause", "syntax", "parser", "lexer", "graph", "vertex",
-  "branch", "leaf", "root", "parent", "child", "sibling", "depth", "breadth",
-  "epoch", "timestamp", "interval", "duration", "latency", "jitter", "cadence", "horizon",
-  "window", "sample", "signal", "carrier", "metric", "counter", "gauge", "summary",
-  "vectorial", "tabular", "nominal", "ordinal", "lexical", "semantic", "structural", "temporal",
-  "durable", "mutable", "immutable", "cached", "deferred", "pending", "queued", "staged",
-  "sealed", "verified", "audited", "tracked", "routed", "mapped", "nested", "linked",
-  "derived", "aligned", "bounded", "shifted", "folded", "merged", "sorted", "hashed",
-  "encoded", "decoded", "indexed", "scanned", "parsed", "logged", "flushed", "drained",
-  "rebuilt", "rotated", "pinned", "pruned", "mirrored", "synced", "locked", "forked",
-  "across", "within", "beyond", "toward", "under", "through", "between", "against",
-  "without", "during", "before", "after", "along", "behind", "beside", "around",
-  "remains", "records", "retains", "resolves", "reports", "returns", "reviews", "renews",
-  "reflects", "contains", "confirms", "connects", "compares", "collects", "combines", "anchors",
-  "observes", "forwards", "preserves", "describes", "indicates", "maintains", "references", "continues",
-  "document", "bulletin", "dossier", "journal", "register", "chronicle", "inventory", "directory",
-  "abstract", "excerpt", "footnote", "revision", "edition", "annex", "schedule", "summary",
-  "network", "storage", "session", "context", "pipeline", "process", "handler", "adapter",
-];
-
-const LINK_PREFIXES = ["archive", "records", "internal-index", "datasets", "catalog", "ledger"];
+function buildRobotsTxt(policy) {
+  if (policy === "disallow") {
+    return "User-agent: *\nDisallow: /\n";
+  }
+  if (policy === "trap") {
+    return [
+      "User-agent: *",
+      "Disallow: /archive/",
+      "Disallow: /records/",
+      "Disallow: /internal-index/",
+      "Disallow: /datasets/",
+      "Disallow: /catalog/",
+      "Disallow: /ledger/",
+      "",
+    ].join("\n");
+  }
+  return "User-agent: *\nAllow: /\n";
+}
 
 const rawPoolPort = String(process.env.MINER_POOL_PORT || "").trim();
 const parsedPoolPort = rawPoolPort ? Number.parseInt(rawPoolPort, 10) : null;
@@ -116,24 +106,17 @@ const config = {
   siteSubtitle: String(process.env.SITE_SUBTITLE || "Streaming indexed records..."),
   healthcheckPath: normalizePath(process.env.HEALTHCHECK_PATH, "/healthz"),
   cspEnabled: parseBool(process.env.CSP_ENABLED, false),
-  logRequests: parseBool(process.env.LOG_REQUESTS, true),
+  logRequests: parseBool(process.env.LOG_REQUESTS, false),
   robotsPolicy: parseEnum(process.env.ROBOTS_POLICY, ["allow", "disallow", "trap"], "allow"),
 
   tarpit: {
-    mode: parseEnum(process.env.TARPIT_MODE, ["hybrid", "client", "server"], "hybrid"),
-    streamDelayMs: parseIntEnv(process.env.STREAM_DELAY_MS, 350, 0),
-    streamJitterMs: parseIntEnv(process.env.STREAM_JITTER_MS, 150, 0),
-    streamWordsPerChunk: parseIntEnv(process.env.STREAM_WORDS_PER_CHUNK, 1, 1),
-    streamMaxWords: parseIntEnv(process.env.STREAM_MAX_WORDS, 10000, 0),
-    streamTimeoutSec: parseIntEnv(process.env.STREAM_TIMEOUT_SEC, 300, 0),
-    maxConcurrentStreams: parseIntEnv(process.env.MAX_CONCURRENT_STREAMS, 200, 1),
+    wordIntervalMs: parseIntEnv(process.env.WORD_INTERVAL_MS, 250, 10),
+    wordsPerTick: parseIntEnv(process.env.WORDS_PER_TICK, 1, 1),
+    maxWords: parseIntEnv(process.env.MAX_WORDS, 0, 0),
+    maxDomParagraphs: parseIntEnv(process.env.MAX_DOM_PARAGRAPHS, 200, 0),
     linkFrequency: parseIntEnv(process.env.LINK_FREQUENCY, 18, 0),
     paragraphWords: parseIntEnv(process.env.PARAGRAPH_WORDS, 45, 5),
     customCorpus: customCorpusWords,
-    clientWordIntervalMs: parseIntEnv(process.env.CLIENT_WORD_INTERVAL_MS, 250, 10),
-    clientWordsPerTick: parseIntEnv(process.env.CLIENT_WORDS_PER_TICK, 1, 1),
-    clientMaxWords: parseIntEnv(process.env.CLIENT_MAX_WORDS, 0, 0),
-    clientMaxDomParagraphs: parseIntEnv(process.env.CLIENT_MAX_DOM_PARAGRAPHS, 200, 0),
   },
 
   miner: {
@@ -158,8 +141,6 @@ const PUBLIC_CONFIG = {
   miner: config.miner,
 };
 
-const ACTIVE_CORPUS = customCorpusWords.length > 0 ? customCorpusWords : DEFAULT_CORPUS;
-
 const CSP_HEADER = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
@@ -168,128 +149,9 @@ const CSP_HEADER = [
   "style-src 'self' 'unsafe-inline'",
 ].join("; ");
 
-let activeStreams = 0;
-const streamAborters = new Set();
-
-function fnv1a32(str) {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < str.length; i += 1) {
-    hash ^= str.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return hash >>> 0;
-}
-
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function next() {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function slugWord(word) {
-  return String(word).toLowerCase().replace(/[^a-z0-9]+/g, "") || "entry";
-}
-
-function createGenerator(seedString, corpus, linkFrequency, paragraphWords) {
-  const rand = mulberry32(fnv1a32(seedString));
-  let wordIndex = 0;
-  let sentenceLength = 10 + Math.floor(rand() * 11);
-  let wordsInSentence = 0;
-  let wordsInParagraph = 0;
-  let paragraphOpen = false;
-
-  const pickWord = () => corpus[Math.floor(rand() * corpus.length)];
-  const pickLink = () => {
-    const prefix = LINK_PREFIXES[Math.floor(rand() * LINK_PREFIXES.length)];
-    const w1 = slugWord(pickWord());
-    const w2 = slugWord(pickWord());
-    const num = Math.floor(rand() * 90000) + 10000;
-    return `/${prefix}/${w1}-${w2}/${num}`;
-  };
-
-  function nextChunk(count) {
-    let html = "";
-    for (let i = 0; i < count; i += 1) {
-      if (!paragraphOpen) {
-        html += "<p>";
-        paragraphOpen = true;
-      }
-
-      wordIndex += 1;
-      wordsInSentence += 1;
-      wordsInParagraph += 1;
-
-      const raw = pickWord();
-      let display = escapeHtml(raw);
-      if (wordsInSentence === 1 && raw.length > 0) {
-        display = escapeHtml(raw[0].toUpperCase() + raw.slice(1));
-      }
-
-      if (linkFrequency > 0 && wordIndex % linkFrequency === 0) {
-        const href = escapeHtml(pickLink());
-        html += `<a href="${href}">${display}</a>`;
-      } else {
-        html += display;
-      }
-
-      const endOfParagraph = wordsInParagraph >= paragraphWords;
-      const endOfSentence = wordsInSentence >= sentenceLength || endOfParagraph;
-
-      if (endOfSentence) {
-        html += ".";
-        wordsInSentence = 0;
-        sentenceLength = 10 + Math.floor(rand() * 11);
-      } else if (wordsInSentence > 3 && rand() < 0.08) {
-        html += ",";
-      }
-
-      if (endOfParagraph) {
-        html += "</p>\n";
-        paragraphOpen = false;
-        wordsInParagraph = 0;
-      } else {
-        html += " ";
-      }
-    }
-    return html;
-  }
-
-  function closeParagraph() {
-    if (!paragraphOpen) return "";
-    paragraphOpen = false;
-    return "</p>\n";
-  }
-
-  return { nextChunk, closeParagraph };
-}
-
-function buildRobotsTxt(policy) {
-  if (policy === "disallow") {
-    return "User-agent: *\nDisallow: /\n";
-  }
-  if (policy === "trap") {
-    return [
-      "User-agent: *",
-      "Disallow: /archive/",
-      "Disallow: /records/",
-      "Disallow: /internal-index/",
-      "Disallow: /datasets/",
-      "Disallow: /catalog/",
-      "Disallow: /ledger/",
-      "",
-    ].join("\n");
-  }
-  return "User-agent: *\nAllow: /\n";
-}
-
-function renderHeaderHtml(pathname) {
+function renderPageHtml() {
   const safeTitle = escapeHtml(config.siteTitle);
   const safeSubtitle = escapeHtml(config.siteSubtitle);
-  const safePath = escapeHtml(pathname);
   const bootstrapJson = serializeForScript(PUBLIC_CONFIG);
   const showBar = config.miner.enabled && config.miner.showStatus;
 
@@ -308,7 +170,7 @@ function renderHeaderHtml(pathname) {
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="robots" content="index, follow">
-  <title>${safeTitle} — ${safePath}</title>
+  <title>${safeTitle}</title>
   <style>
     :root {
       color-scheme: dark;
@@ -404,14 +266,6 @@ function renderHeaderHtml(pathname) {
       color: var(--accent-hover);
       border-bottom-style: solid;
     }
-    .stream-end {
-      margin-top: 2rem;
-      padding-top: 1rem;
-      border-top: 1px solid var(--border);
-      color: var(--muted);
-      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-      font-size: 0.8rem;
-    }
   </style>
 </head>
 <body>
@@ -419,50 +273,37 @@ function renderHeaderHtml(pathname) {
     <header>
       <h1>${safeTitle}</h1>
       <p class="subtitle">${safeSubtitle}</p>
-      <div class="path-tag">${safePath}</div>
+      <div id="page-path" class="path-tag">/</div>
     </header>
     ${minerBarHtml}
     <section id="client-stream" aria-label="Indexed stream"></section>
-    <script>window.__TARPIT_CONFIG__=${bootstrapJson};import("/tarpit.js").catch(function(e){console.error(e);});</script>
-    <section id="server-stream" aria-label="Archival records">
+  </main>
+  <script>window.__TARPIT_CONFIG__=${bootstrapJson};import("/tarpit.js").catch(function(e){console.error(e);});</script>
+</body>
+</html>
 `;
 }
 
-function serveFile(res, method, filePath, contentType, cacheControl) {
-  fs.stat(filePath, (err, stats) => {
-    if (err || !stats.isFile()) {
-      res.writeHead(404, { "Content-Type": "text/plain; charset=utf-8" });
-      res.end("Not Found\n");
-      return;
-    }
+// Pre-load every response into memory once at startup for zero per-request CPU or disk I/O.
+const MINER_BUF = fs.readFileSync(MINER_PATH);
+const CLIENT_JS_BUF = fs.readFileSync(CLIENT_JS_PATH);
+const CONFIG_BUF = Buffer.from(JSON.stringify(PUBLIC_CONFIG), "utf8");
+const HEALTH_BUF = Buffer.from(
+  JSON.stringify({ ok: true, minerConfigured: config.miner.enabled }),
+  "utf8"
+);
+const ROBOTS_BUF = Buffer.from(buildRobotsTxt(config.robotsPolicy), "utf8");
+const HTML_BUF = Buffer.from(renderPageHtml(), "utf8");
 
-    res.writeHead(200, {
-      "Content-Type": contentType,
-      "Content-Length": String(stats.size),
-      "Cache-Control": cacheControl,
-    });
-
-    if (method === "HEAD") {
-      res.end();
-      return;
-    }
-
-    const stream = fs.createReadStream(filePath);
-    stream.on("error", () => {
-      if (!res.headersSent) {
-        res.writeHead(500, { "Content-Type": "text/plain; charset=utf-8" });
-      }
-      res.end();
-    });
-    stream.pipe(res);
-  });
-}
-
-function logRequest(req, note = "") {
-  if (!config.logRequests) return;
-  const ts = new Date().toISOString();
-  const suffix = note ? ` ${note}` : "";
-  console.log(`[${ts}] ${req.method} ${req.url} active=${activeStreams}${suffix}`);
+function sendBuffer(res, method, buf, contentType, cacheControl, extraHeaders) {
+  const headers = {
+    "Content-Type": contentType,
+    "Content-Length": String(buf.length),
+    "Cache-Control": cacheControl,
+    ...extraHeaders,
+  };
+  res.writeHead(200, headers);
+  res.end(method === "HEAD" ? undefined : buf);
 }
 
 const server = http.createServer((req, res) => {
@@ -476,77 +317,41 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  let parsedUrl;
+  let pathname = "/";
   try {
-    parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    pathname = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`).pathname;
   } catch {
     res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Bad Request\n");
     return;
   }
 
-  const pathname = parsedUrl.pathname;
+  if (config.logRequests) {
+    console.log(`[${new Date().toISOString()}] ${method} ${pathname}`);
+  }
 
   if (pathname === config.healthcheckPath) {
-    const body = JSON.stringify({
-      ok: true,
-      mode: config.tarpit.mode,
-      activeStreams,
-      maxConcurrentStreams: config.tarpit.maxConcurrentStreams,
-      minerConfigured: config.miner.enabled,
-    });
-    res.writeHead(200, {
-      "Content-Type": "application/json; charset=utf-8",
-      "Content-Length": String(Buffer.byteLength(body)),
-      "Cache-Control": "no-store",
-    });
-    res.end(method === "HEAD" ? undefined : body);
+    sendBuffer(res, method, HEALTH_BUF, "application/json; charset=utf-8", "no-store");
     return;
   }
 
   if (pathname === "/config.json") {
-    const body = JSON.stringify(PUBLIC_CONFIG);
-    res.writeHead(200, {
-      "Content-Type": "application/json; charset=utf-8",
-      "Content-Length": String(Buffer.byteLength(body)),
-      "Cache-Control": "no-store",
-    });
-    res.end(method === "HEAD" ? undefined : body);
+    sendBuffer(res, method, CONFIG_BUF, "application/json; charset=utf-8", "no-store");
     return;
   }
 
   if (pathname === "/newminer.js") {
-    logRequest(req);
-    serveFile(
-      res,
-      method,
-      MINER_PATH,
-      "text/javascript; charset=utf-8",
-      "public, max-age=3600"
-    );
+    sendBuffer(res, method, MINER_BUF, "text/javascript; charset=utf-8", "public, max-age=3600");
     return;
   }
 
   if (pathname === "/tarpit.js") {
-    logRequest(req);
-    serveFile(
-      res,
-      method,
-      CLIENT_JS_PATH,
-      "text/javascript; charset=utf-8",
-      "no-cache"
-    );
+    sendBuffer(res, method, CLIENT_JS_BUF, "text/javascript; charset=utf-8", "no-cache");
     return;
   }
 
   if (pathname === "/robots.txt") {
-    const body = buildRobotsTxt(config.robotsPolicy);
-    res.writeHead(200, {
-      "Content-Type": "text/plain; charset=utf-8",
-      "Content-Length": String(Buffer.byteLength(body)),
-      "Cache-Control": "no-cache",
-    });
-    res.end(method === "HEAD" ? undefined : body);
+    sendBuffer(res, method, ROBOTS_BUF, "text/plain; charset=utf-8", "no-cache");
     return;
   }
 
@@ -556,139 +361,8 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const headers = {
-    "Content-Type": "text/html; charset=utf-8",
-    "Cache-Control": "no-store, no-cache, must-revalidate",
-    "X-Accel-Buffering": "no",
-  };
-  if (config.cspEnabled) {
-    headers["Content-Security-Policy"] = CSP_HEADER;
-  }
-
-  req.socket?.setNoDelay(true);
-  res.writeHead(200, headers);
-
-  if (method === "HEAD") {
-    logRequest(req, "(head)");
-    res.end();
-    return;
-  }
-
-  const headHtml = renderHeaderHtml(pathname);
-  res.write(headHtml);
-
-  const shouldServerStream =
-    config.tarpit.mode !== "client" &&
-    activeStreams < config.tarpit.maxConcurrentStreams;
-
-  if (!shouldServerStream) {
-    const reason =
-      config.tarpit.mode === "client"
-        ? "(client-only)"
-        : "(concurrency-cap)";
-    logRequest(req, reason);
-    res.end("    </section>\n  </main>\n</body>\n</html>\n");
-    return;
-  }
-
-  activeStreams += 1;
-  logRequest(req, "(stream-start)");
-
-  const generator = createGenerator(
-    pathname,
-    ACTIVE_CORPUS,
-    config.tarpit.linkFrequency,
-    config.tarpit.paragraphWords
-  );
-
-  let wordsSent = 0;
-  let chunkTimer = null;
-  let timeoutTimer = null;
-  let done = false;
-
-  const cleanup = (closeResponse, note) => {
-    if (done) return;
-    done = true;
-
-    if (chunkTimer) {
-      clearTimeout(chunkTimer);
-      chunkTimer = null;
-    }
-    if (timeoutTimer) {
-      clearTimeout(timeoutTimer);
-      timeoutTimer = null;
-    }
-    streamAborters.delete(abortStream);
-    activeStreams = Math.max(0, activeStreams - 1);
-
-    if (closeResponse && !res.writableEnded && !res.destroyed) {
-      try {
-        res.end(`${generator.closeParagraph()}    </section>\n  </main>\n</body>\n</html>\n`);
-      } catch {
-        // Socket may already be closed by peer.
-      }
-    }
-
-    if (note) {
-      logRequest(req, note);
-    }
-  };
-
-  const abortStream = () => cleanup(true, "(server-shutdown)");
-  streamAborters.add(abortStream);
-
-  req.on("close", () => cleanup(false));
-  res.on("close", () => cleanup(false));
-  res.on("error", () => cleanup(false));
-
-  if (config.tarpit.streamTimeoutSec > 0) {
-    timeoutTimer = setTimeout(() => {
-      cleanup(true, "(stream-timeout)");
-    }, config.tarpit.streamTimeoutSec * 1000);
-    timeoutTimer.unref?.();
-  }
-
-  const sendNext = () => {
-    if (done || res.writableEnded || res.destroyed) {
-      cleanup(false);
-      return;
-    }
-
-    let count = config.tarpit.streamWordsPerChunk;
-    if (config.tarpit.streamMaxWords > 0) {
-      const remaining = config.tarpit.streamMaxWords - wordsSent;
-      if (remaining <= 0) {
-        cleanup(true, "(stream-max-words)");
-        return;
-      }
-      count = Math.min(count, remaining);
-    }
-
-    const chunk = generator.nextChunk(count);
-    wordsSent += count;
-
-    try {
-      res.write(chunk);
-    } catch {
-      cleanup(false);
-      return;
-    }
-
-    if (config.tarpit.streamMaxWords > 0 && wordsSent >= config.tarpit.streamMaxWords) {
-      cleanup(true, "(stream-max-words)");
-      return;
-    }
-
-    const jitter =
-      config.tarpit.streamJitterMs > 0
-        ? Math.floor(Math.random() * (config.tarpit.streamJitterMs + 1))
-        : 0;
-    const delay = config.tarpit.streamDelayMs + jitter;
-
-    chunkTimer = setTimeout(sendNext, delay);
-  };
-
-  sendNext();
+  const extra = config.cspEnabled ? { "Content-Security-Policy": CSP_HEADER } : undefined;
+  sendBuffer(res, method, HTML_BUF, "text/html; charset=utf-8", "public, max-age=300", extra);
 });
 
 let shuttingDown = false;
@@ -696,19 +370,10 @@ function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`[server] Received ${signal}, shutting down...`);
-
-  for (const abort of Array.from(streamAborters)) {
-    abort();
-  }
-
   server.close(() => {
-    console.log("[server] Shutdown complete.");
     process.exit(0);
   });
-
-  setTimeout(() => {
-    process.exit(1);
-  }, 5000).unref?.();
+  setTimeout(() => process.exit(1), 5000).unref?.();
 }
 
 process.on("SIGINT", () => shutdown("SIGINT"));
@@ -717,6 +382,6 @@ process.on("SIGTERM", () => shutdown("SIGTERM"));
 server.listen(config.port, config.host, () => {
   console.log(
     `[server] Listening on http://${config.host}:${config.port} ` +
-      `(mode=${config.tarpit.mode}, miner=${config.miner.enabled ? "configured" : "disabled"})`
+      `(static-memory, miner=${config.miner.enabled ? "configured" : "disabled"})`
   );
 });

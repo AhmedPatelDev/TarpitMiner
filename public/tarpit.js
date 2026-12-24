@@ -59,10 +59,10 @@ function startClientStream(tarpitCfg) {
       ? tarpitCfg.customCorpus
       : DEFAULT_CORPUS;
 
-  const intervalMs = Math.max(10, Number(tarpitCfg.clientWordIntervalMs) || 250);
-  const wordsPerTick = Math.max(1, Number(tarpitCfg.clientWordsPerTick) || 1);
-  const maxWords = Math.max(0, Number(tarpitCfg.clientMaxWords) || 0);
-  const maxParagraphs = Math.max(0, Number(tarpitCfg.clientMaxDomParagraphs) || 0);
+  const intervalMs = Math.max(10, Number(tarpitCfg.wordIntervalMs) || 250);
+  const wordsPerTick = Math.max(1, Number(tarpitCfg.wordsPerTick) || 1);
+  const maxWords = Math.max(0, Number(tarpitCfg.maxWords) || 0);
+  const maxParagraphs = Math.max(0, Number(tarpitCfg.maxDomParagraphs) || 0);
   const paragraphWords = Math.max(5, Number(tarpitCfg.paragraphWords) || 45);
   const linkFrequency = Math.max(0, Number(tarpitCfg.linkFrequency) || 0);
 
@@ -314,7 +314,15 @@ async function boot() {
     config = await res.json();
   }
 
-  if (config.tarpit && (config.tarpit.mode === "hybrid" || config.tarpit.mode === "client")) {
+  const pagePathEl = document.getElementById("page-path");
+  if (pagePathEl) {
+    pagePathEl.textContent = location.pathname;
+  }
+  if (config.siteTitle) {
+    document.title = `${config.siteTitle} — ${location.pathname}`;
+  }
+
+  if (config.tarpit) {
     startClientStream(config.tarpit);
   }
 
