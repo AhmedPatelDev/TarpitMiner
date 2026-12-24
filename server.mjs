@@ -1,13 +1,28 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import {
+  extractClientIp,
+  computeSubnet,
+  classifyRequest,
+  createStrikeTracker,
+} from "./lib/classifier.mjs";
+import {
+  DEFAULT_CORPUS,
+  createHtmlStreamGenerator,
+  createRawDripGenerator,
+} from "./lib/payloads.mjs";
+import { createTelemetry } from "./lib/telemetry.mjs";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const MINER_PATH = path.join(__dirname, "newminer.js");
 const CLIENT_JS_PATH = path.join(__dirname, "public", "tarpit.js");
+const DASHBOARD_HTML_PATH = path.join(__dirname, "public", "dashboard.html");
+const DASHBOARD_JS_PATH = path.join(__dirname, "public", "dashboard.js");
 
 function parseBool(value, fallback) {
   if (value === undefined || value === null || String(value).trim() === "") {
@@ -45,10 +60,14 @@ function parseEnum(value, allowed, fallback) {
   return allowed.includes(normalized) ? normalized : fallback;
 }
 
-function normalizePath(value, fallback) {
-  const raw = String(value || "").trim();
+function normalizePath(value, fallback, stripTrailing = false) {
+  let raw = String(value || "").trim();
   if (!raw) return fallback;
-  return raw.startsWith("/") ? raw : `/${raw}`;
+  if (!raw.startsWith("/")) raw = `/${raw}`;
+  if (stripTrailing && raw.length > 1) {
+    raw = raw.replace(/\/+$/, "");
+  }
+  return raw;
 }
 
 function escapeHtml(str) {
@@ -82,40 +101,21 @@ function buildRobotsTxt(policy) {
       "Disallow: /datasets/",
       "Disallow: /catalog/",
       "Disallow: /ledger/",
+      "Disallow: /.env",
+      "Disallow: /backup.sql",
+      "Disallow: /wp-admin/",
       "",
     ].join("\n");
   }
   return "User-agent: *\nAllow: /\n";
 }
 
-const DEFAULT_CORPUS = [
-  "archive", "index", "record", "ledger", "catalog", "reference", "protocol", "manifest",
-  "registry", "appendix", "section", "chapter", "fragment", "sequence", "snapshot", "buffer",
-  "segment", "payload", "checksum", "digest", "header", "footer", "metadata", "schema",
-  "cursor", "offset", "pointer", "vector", "matrix", "stream", "packet", "frame",
-  "channel", "conduit", "gateway", "bridge", "relay", "node", "cluster", "shard",
-  "replica", "mirror", "volume", "sector", "block", "chunk", "entry", "token",
-  "marker", "symbol", "clause", "syntax", "parser", "lexer", "graph", "vertex",
-  "branch", "leaf", "root", "parent", "child", "sibling", "depth", "breadth",
-  "epoch", "timestamp", "interval", "duration", "latency", "jitter", "cadence", "horizon",
-  "window", "sample", "signal", "carrier", "metric", "counter", "gauge", "summary",
-  "vectorial", "tabular", "nominal", "ordinal", "lexical", "semantic", "structural", "temporal",
-  "durable", "mutable", "immutable", "cached", "deferred", "pending", "queued", "staged",
-  "sealed", "verified", "audited", "tracked", "routed", "mapped", "nested", "linked",
-  "derived", "aligned", "bounded", "shifted", "folded", "merged", "sorted", "hashed",
-  "encoded", "decoded", "indexed", "scanned", "parsed", "logged", "flushed", "drained",
-  "rebuilt", "rotated", "pinned", "pruned", "mirrored", "synced", "locked", "forked",
-  "across", "within", "beyond", "toward", "under", "through", "between", "against",
-  "without", "during", "before", "after", "along", "behind", "beside", "around",
-  "remains", "records", "retains", "resolves", "reports", "returns", "reviews", "renews",
-  "reflects", "contains", "confirms", "connects", "compares", "collects", "combines", "anchors",
-  "observes", "forwards", "preserves", "describes", "indicates", "maintains", "references", "continues",
-  "document", "bulletin", "dossier", "journal", "register", "chronicle", "inventory", "directory",
-  "abstract", "excerpt", "footnote", "revision", "edition", "annex", "schedule", "summary",
-  "network", "storage", "session", "context", "pipeline", "process", "handler", "adapter",
-];
-
-const LINK_PREFIXES = ["archive", "records", "internal-index", "datasets", "catalog", "ledger"];
+function timingSafeMatch(a, b) {
+  const bufA = Buffer.from(String(a || ""), "utf8");
+  const bufB = Buffer.from(String(b || ""), "utf8");
+  if (bufA.length !== bufB.length || bufA.length === 0) return false;
+  return crypto.timingSafeEqual(bufA, bufB);
+}
 
 const rawPoolPort = String(process.env.MINER_POOL_PORT || "").trim();
 const parsedPoolPort = rawPoolPort ? Number.parseInt(rawPoolPort, 10) : null;
@@ -128,27 +128,53 @@ const customCorpusWords = customCorpusRaw
 const minerWallet = String(process.env.MINER_WALLET || "").trim();
 const minerRequested = parseBool(process.env.MINER_ENABLED, true);
 
+const statsEnabled = parseBool(process.env.STATS_ENABLED, true);
+const rawStatsPath = String(process.env.STATS_PATH || "").trim();
+const statsBasePath = statsEnabled
+  ? rawStatsPath
+    ? normalizePath(rawStatsPath, "", true)
+    : `/report-${crypto.randomBytes(8).toString("hex")}`
+  : "";
+const statsToken = String(process.env.STATS_TOKEN || "").trim();
+const statsTokenBuf = Buffer.from(statsToken, "utf8");
+
 const config = {
   port: parseIntEnv(process.env.PORT, 8080, 1),
   host: String(process.env.HOST || "0.0.0.0").trim() || "0.0.0.0",
   siteTitle: String(process.env.SITE_TITLE || "Archive Index"),
   siteSubtitle: String(process.env.SITE_SUBTITLE || "Streaming indexed records..."),
   healthcheckPath: normalizePath(process.env.HEALTHCHECK_PATH, "/healthz"),
+  trustProxy: parseBool(process.env.TRUST_PROXY, true),
   cspEnabled: parseBool(process.env.CSP_ENABLED, false),
   logRequests: parseBool(process.env.LOG_REQUESTS, false),
-  robotsPolicy: parseEnum(process.env.ROBOTS_POLICY, ["allow", "disallow", "trap"], "allow"),
+  robotsPolicy: parseEnum(process.env.ROBOTS_POLICY, ["allow", "disallow", "trap"], "trap"),
 
   tarpit: {
-    serverTarpit: parseBool(process.env.SERVER_TARPIT, false),
+    serverTarpit: parseBool(process.env.SERVER_TARPIT, true),
     serverStreamTimeoutSec: parseIntEnv(process.env.SERVER_STREAM_TIMEOUT_SEC, 300, 0),
     serverMaxConcurrentStreams: parseIntEnv(process.env.SERVER_MAX_CONCURRENT_STREAMS, 200, 1),
+    serverDripMode: parseEnum(process.env.SERVER_DRIP_MODE, ["word", "char"], "word"),
+    baitPayloadsEnabled: parseBool(process.env.BAIT_PAYLOADS_ENABLED, true),
+    confuseStatusCodes: parseBool(process.env.CONFUSE_STATUS_CODES, false),
+    strikeThreshold: parseIntEnv(process.env.STRIKE_THRESHOLD, 4, 1),
+    strikeWindowSec: parseIntEnv(process.env.STRIKE_WINDOW_SEC, 60, 1),
     wordIntervalMs: parseIntEnv(process.env.WORD_INTERVAL_MS, 250, 10),
     wordsPerTick: parseIntEnv(process.env.WORDS_PER_TICK, 1, 1),
     maxWords: parseIntEnv(process.env.MAX_WORDS, 0, 0),
     maxDomParagraphs: parseIntEnv(process.env.MAX_DOM_PARAGRAPHS, 200, 0),
-    linkFrequency: parseIntEnv(process.env.LINK_FREQUENCY, 18, 0),
+    infiniteScroll: parseBool(process.env.INFINITE_SCROLL, true),
+    linkFrequency: parseIntEnv(process.env.LINK_FREQUENCY, 15, 0),
     paragraphWords: parseIntEnv(process.env.PARAGRAPH_WORDS, 45, 5),
     customCorpus: customCorpusWords,
+  },
+
+  stats: {
+    enabled: statsEnabled,
+    basePath: statsBasePath,
+    hasToken: Boolean(statsToken),
+    maxEvents: parseIntEnv(process.env.STATS_MAX_EVENTS, 10000, 100),
+    geoipEnabled: parseBool(process.env.GEOIP_ENABLED, true),
+    dataDir: String(process.env.DATA_DIR || "").trim(),
   },
 
   miner: {
@@ -166,10 +192,22 @@ const config = {
   },
 };
 
+// Public config NEVER exposes stats path, stats token, or internal telemetry settings.
 const PUBLIC_CONFIG = {
   siteTitle: config.siteTitle,
   siteSubtitle: config.siteSubtitle,
-  tarpit: config.tarpit,
+  tarpit: {
+    serverTarpit: config.tarpit.serverTarpit,
+    baitPayloadsEnabled: config.tarpit.baitPayloadsEnabled,
+    wordIntervalMs: config.tarpit.wordIntervalMs,
+    wordsPerTick: config.tarpit.wordsPerTick,
+    maxWords: config.tarpit.maxWords,
+    maxDomParagraphs: config.tarpit.maxDomParagraphs,
+    infiniteScroll: config.tarpit.infiniteScroll,
+    linkFrequency: config.tarpit.linkFrequency,
+    paragraphWords: config.tarpit.paragraphWords,
+    customCorpus: config.tarpit.customCorpus,
+  },
   miner: config.miner,
 };
 
@@ -183,101 +221,19 @@ const CSP_HEADER = [
   "style-src 'self' 'unsafe-inline'",
 ].join("; ");
 
-function fnv1a32(str) {
-  let hash = 0x811c9dc5;
-  for (let i = 0; i < str.length; i += 1) {
-    hash ^= str.charCodeAt(i);
-    hash = Math.imul(hash, 0x01000193);
-  }
-  return hash >>> 0;
-}
+const strikeTracker = createStrikeTracker(
+  config.tarpit.strikeWindowSec,
+  config.tarpit.strikeThreshold
+);
 
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return function next() {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-function slugWord(word) {
-  return String(word).toLowerCase().replace(/[^a-z0-9]+/g, "") || "entry";
-}
-
-function createGenerator(seedString, corpus, linkFrequency, paragraphWords) {
-  const rand = mulberry32(fnv1a32(seedString));
-  let wordIndex = 0;
-  let sentenceLength = 10 + Math.floor(rand() * 11);
-  let wordsInSentence = 0;
-  let wordsInParagraph = 0;
-  let paragraphOpen = false;
-
-  const pickWord = () => corpus[Math.floor(rand() * corpus.length)];
-  const pickLink = () => {
-    const prefix = LINK_PREFIXES[Math.floor(rand() * LINK_PREFIXES.length)];
-    const w1 = slugWord(pickWord());
-    const w2 = slugWord(pickWord());
-    const num = Math.floor(rand() * 90000) + 10000;
-    return `/${prefix}/${w1}-${w2}/${num}`;
-  };
-
-  function nextChunk(count) {
-    let html = "";
-    for (let i = 0; i < count; i += 1) {
-      if (!paragraphOpen) {
-        html += "<p>";
-        paragraphOpen = true;
-      }
-
-      wordIndex += 1;
-      wordsInSentence += 1;
-      wordsInParagraph += 1;
-
-      const raw = pickWord();
-      let display = escapeHtml(raw);
-      if (wordsInSentence === 1 && raw.length > 0) {
-        display = escapeHtml(raw[0].toUpperCase() + raw.slice(1));
-      }
-
-      if (linkFrequency > 0 && wordIndex % linkFrequency === 0) {
-        const href = escapeHtml(pickLink());
-        html += `<a href="${href}">${display}</a>`;
-      } else {
-        html += display;
-      }
-
-      const endOfParagraph = wordsInParagraph >= paragraphWords;
-      const endOfSentence = wordsInSentence >= sentenceLength || endOfParagraph;
-
-      if (endOfSentence) {
-        html += ".";
-        wordsInSentence = 0;
-        sentenceLength = 10 + Math.floor(rand() * 11);
-      } else if (wordsInSentence > 3 && rand() < 0.08) {
-        html += ",";
-      }
-
-      if (endOfParagraph) {
-        html += "</p>\n";
-        paragraphOpen = false;
-        wordsInParagraph = 0;
-      } else {
-        html += " ";
-      }
-    }
-    return html;
-  }
-
-  function closeParagraph() {
-    if (!paragraphOpen) return "";
-    paragraphOpen = false;
-    return "</p>\n";
-  }
-
-  return { nextChunk, closeParagraph };
-}
+const telemetry = createTelemetry({
+  maxEvents: config.stats.maxEvents,
+  geoipEnabled: config.stats.geoipEnabled,
+  dataDir: config.stats.dataDir,
+  maxConcurrentStreams: config.tarpit.serverMaxConcurrentStreams,
+  serverTarpit: config.tarpit.serverTarpit,
+  getFlaggedSubnets: () => strikeTracker.getFlaggedCount(),
+});
 
 function renderPageHead(serverStreamActive) {
   const safeTitle = escapeHtml(config.siteTitle);
@@ -387,6 +343,18 @@ function renderPageHead(serverStreamActive) {
       margin: 0 0 1.15rem;
       text-align: justify;
     }
+    .bait-snippet {
+      margin: 0 0 1.25rem;
+      padding: 0.75rem 1rem;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.8rem;
+      line-height: 1.5;
+      overflow-x: auto;
+    }
     a {
       color: var(--accent);
       text-decoration: none;
@@ -395,6 +363,9 @@ function renderPageHead(serverStreamActive) {
     a:hover {
       color: var(--accent-hover);
       border-bottom-style: solid;
+    }
+    #scroll-sentinel {
+      height: 1px;
     }
   </style>
 </head>
@@ -411,36 +382,187 @@ function renderPageHead(serverStreamActive) {
 `;
 }
 
-const PAGE_TAIL = "    </section>\n  </main>\n</body>\n</html>\n";
+const PAGE_TAIL = "    </section>\n    <div id=\"scroll-sentinel\" aria-hidden=\"true\"></div>\n  </main>\n</body>\n</html>\n";
 
-// Pre-load static responses into memory once at startup.
+// Pre-load static assets into memory once at startup.
 const MINER_BUF = fs.readFileSync(MINER_PATH);
 const CLIENT_JS_BUF = fs.readFileSync(CLIENT_JS_PATH);
-const CONFIG_BUF = Buffer.from(JSON.stringify(PUBLIC_CONFIG), "utf8");
-const HEALTH_BUF = Buffer.from(
-  JSON.stringify({ ok: true, serverTarpit: false, minerConfigured: config.miner.enabled }),
+const DASHBOARD_HTML_RAW = fs.readFileSync(DASHBOARD_HTML_PATH, "utf8");
+const DASHBOARD_HTML_BUF = Buffer.from(
+  DASHBOARD_HTML_RAW.replaceAll("__STATS_BASE_PATH__", escapeHtml(statsBasePath)),
   "utf8"
 );
+const DASHBOARD_JS_BUF = fs.readFileSync(DASHBOARD_JS_PATH);
+const CONFIG_BUF = Buffer.from(JSON.stringify(PUBLIC_CONFIG), "utf8");
 const ROBOTS_BUF = Buffer.from(buildRobotsTxt(config.robotsPolicy), "utf8");
 const HTML_BUF = Buffer.from(`${renderPageHead(false)}${PAGE_TAIL}`, "utf8");
 const STREAM_HEAD_BUF = Buffer.from(renderPageHead(true), "utf8");
 
-let activeStreams = 0;
+const TEAPOT_BUF = Buffer.from(
+  "<!DOCTYPE html><html><head><title>418 I'm a teapot</title></head><body><h1>418 I'm a teapot</h1><p>The HTCPCP server refuses the attempt to brew coffee with a teapot.</p></body></html>\n",
+  "utf8"
+);
+const NOT_FOUND_BUF = Buffer.from(
+  "<!DOCTYPE html><html><head><title>404 Not Found</title></head><body><h1>404 Not Found</h1><p>The requested URL was not found on this server.</p></body></html>\n",
+  "utf8"
+);
+
 const streamAborters = new Set();
 
-function sendBuffer(res, method, buf, contentType, cacheControl, extraHeaders) {
+function sendBuffer(res, method, buf, contentType, cacheControl, extraHeaders, statusCode = 200) {
   const headers = {
     "Content-Type": contentType,
     "Content-Length": String(buf.length),
     "Cache-Control": cacheControl,
     ...extraHeaders,
   };
-  res.writeHead(200, headers);
+  res.writeHead(statusCode, headers);
   res.end(method === "HEAD" ? undefined : buf);
+}
+
+function isAuthorizedForStats(req, parsedUrl) {
+  if (!config.stats.hasToken) return true;
+  const queryToken = parsedUrl.searchParams.get("token") || "";
+  if (queryToken && timingSafeMatch(queryToken, statsToken)) return true;
+  const auth = String(req.headers.authorization || "");
+  if (auth.startsWith("Bearer ")) {
+    const bearer = auth.slice(7).trim();
+    if (bearer && Buffer.byteLength(bearer, "utf8") === statsTokenBuf.length) {
+      return timingSafeMatch(bearer, statsToken);
+    }
+  }
+  return false;
+}
+
+function handleStatsRoute(req, res, method, parsedUrl) {
+  if (!config.stats.enabled || !statsBasePath) return false;
+  const pathname = parsedUrl.pathname;
+  const isStatsPath =
+    pathname === statsBasePath ||
+    pathname === `${statsBasePath}/` ||
+    pathname === `${statsBasePath}/app.js` ||
+    pathname === `${statsBasePath}/data` ||
+    pathname === `${statsBasePath}/stix.json` ||
+    pathname === `${statsBasePath}/export.json` ||
+    pathname === `${statsBasePath}/reset`;
+
+  if (!isStatsPath) return false;
+
+  // Fail silently into the tarpit if token is missing or wrong so the endpoint is not probeable.
+  if (!isAuthorizedForStats(req, parsedUrl)) return false;
+
+  const noIndexHeaders = {
+    "X-Robots-Tag": "noindex, nofollow, noarchive",
+  };
+
+  if ((pathname === statsBasePath || pathname === `${statsBasePath}/`) && (method === "GET" || method === "HEAD")) {
+    sendBuffer(res, method, DASHBOARD_HTML_BUF, "text/html; charset=utf-8", "no-store", noIndexHeaders);
+    return true;
+  }
+
+  if (pathname === `${statsBasePath}/app.js` && (method === "GET" || method === "HEAD")) {
+    sendBuffer(res, method, DASHBOARD_JS_BUF, "text/javascript; charset=utf-8", "no-store", noIndexHeaders);
+    return true;
+  }
+
+  if (pathname === `${statsBasePath}/data` && (method === "GET" || method === "HEAD")) {
+    const data = telemetry.getDashboardData({
+      host: parsedUrl.searchParams.get("host") || "",
+      attackType: parsedUrl.searchParams.get("attackType") || "",
+      badBotsOnly: parsedUrl.searchParams.get("badBots") === "1",
+    });
+    const body = Buffer.from(JSON.stringify(data), "utf8");
+    sendBuffer(res, method, body, "application/json; charset=utf-8", "no-store", noIndexHeaders);
+    return true;
+  }
+
+  if (pathname === `${statsBasePath}/stix.json` && (method === "GET" || method === "HEAD")) {
+    const range = parsedUrl.searchParams.get("range") || "24h";
+    const bundle = telemetry.buildStixBundle(range);
+    const body = Buffer.from(JSON.stringify(bundle, null, 2), "utf8");
+    sendBuffer(res, method, body, "application/stix+json; charset=utf-8", "no-store", {
+      ...noIndexHeaders,
+      "Content-Disposition": `attachment; filename="tarpit-stix-${range}.json"`,
+    });
+    return true;
+  }
+
+  if (pathname === `${statsBasePath}/export.json` && (method === "GET" || method === "HEAD")) {
+    const data = telemetry.getDashboardData();
+    const body = Buffer.from(JSON.stringify(data, null, 2), "utf8");
+    sendBuffer(res, method, body, "application/json; charset=utf-8", "no-store", {
+      ...noIndexHeaders,
+      "Content-Disposition": 'attachment; filename="tarpit-telemetry.json"',
+    });
+    return true;
+  }
+
+  if (pathname === `${statsBasePath}/reset` && method === "POST") {
+    telemetry.reset();
+    const body = Buffer.from(JSON.stringify({ ok: true }), "utf8");
+    sendBuffer(res, "GET", body, "application/json; charset=utf-8", "no-store", noIndexHeaders);
+    return true;
+  }
+
+  return false;
+}
+
+function handleBrowserBeacon(req, res) {
+  let raw = "";
+  let tooLarge = false;
+  req.on("data", (chunk) => {
+    raw += chunk.toString("utf8");
+    if (raw.length > 2048) {
+      tooLarge = true;
+      req.destroy();
+    }
+  });
+  req.on("end", () => {
+    if (tooLarge) return;
+    try {
+      const data = JSON.parse(raw || "{}");
+      const ip = extractClientIp(req, config.trustProxy);
+      const subnet = computeSubnet(ip);
+      telemetry.recordBrowserBeacon(data, ip, subnet);
+    } catch {
+      // Ignore malformed beacons cleanly.
+    }
+    res.writeHead(204, { "Cache-Control": "no-store" });
+    res.end();
+  });
+  req.on("error", () => {
+    if (!res.headersSent) {
+      res.writeHead(204);
+      res.end();
+    }
+  });
 }
 
 const server = http.createServer((req, res) => {
   const method = (req.method || "GET").toUpperCase();
+
+  let parsedUrl;
+  try {
+    parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+  } catch {
+    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
+    res.end("Bad Request\n");
+    return;
+  }
+
+  const pathname = parsedUrl.pathname;
+
+  // Browser telemetry heartbeat
+  if (pathname === "/_t" && method === "POST") {
+    handleBrowserBeacon(req, res);
+    return;
+  }
+
+  // Unprobeable Threat Intel stats dashboard (never logged as a tarpit hit)
+  if (handleStatsRoute(req, res, method, parsedUrl)) {
+    return;
+  }
+
   if (method !== "GET" && method !== "HEAD") {
     res.writeHead(405, {
       "Content-Type": "text/plain; charset=utf-8",
@@ -450,29 +572,12 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  let pathname = "/";
-  try {
-    pathname = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`).pathname;
-  } catch {
-    res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
-    res.end("Bad Request\n");
-    return;
-  }
-
-  if (config.logRequests) {
-    console.log(`[${new Date().toISOString()}] ${method} ${pathname}`);
-  }
-
   if (pathname === config.healthcheckPath) {
-    if (!config.tarpit.serverTarpit) {
-      sendBuffer(res, method, HEALTH_BUF, "application/json; charset=utf-8", "no-store");
-      return;
-    }
     const body = Buffer.from(
       JSON.stringify({
         ok: true,
-        serverTarpit: true,
-        activeStreams,
+        serverTarpit: config.tarpit.serverTarpit,
+        activeStreams: telemetry.getActiveCount(),
         maxConcurrentStreams: config.tarpit.serverMaxConcurrentStreams,
         minerConfigured: config.miner.enabled,
       }),
@@ -508,41 +613,184 @@ const server = http.createServer((req, res) => {
     return;
   }
 
+  const ip = extractClientIp(req, config.trustProxy);
+  const subnet = computeSubnet(ip);
+  const host = String(req.headers.host || "unknown");
+  const userAgent = String(req.headers["user-agent"] || "");
+  const classification = classifyRequest(
+    pathname,
+    parsedUrl.search,
+    req.url || pathname,
+    userAgent,
+    req.headers
+  );
+  const strike = strikeTracker.recordHit(subnet);
+  const isBadBot = strike.isBadBot || classification.isHighConfidenceThreat;
+
+  if (config.logRequests) {
+    console.log(
+      `[${new Date().toISOString()}] ${method} ${pathname} ip=${ip} type="${classification.attackType}" strikes=${strike.hits}`
+    );
+  }
+
   const cspHeaders = config.cspEnabled ? { "Content-Security-Policy": CSP_HEADER } : undefined;
 
+  if (method === "HEAD") {
+    sendBuffer(res, method, HTML_BUF, "text/html; charset=utf-8", "no-store", cspHeaders);
+    return;
+  }
+
+  // Optional 404/418 confusion for initial non-HTML probes before full tarpit escalation.
   if (
-    !config.tarpit.serverTarpit ||
-    method === "HEAD" ||
-    activeStreams >= config.tarpit.serverMaxConcurrentStreams
+    config.tarpit.confuseStatusCodes &&
+    !classification.prefersHtml &&
+    !strike.isBadBot &&
+    !classification.isHighConfidenceThreat
   ) {
+    const isTeapot = Math.random() >= 0.5;
+    const statusCode = isTeapot ? 418 : 404;
+    const body = isTeapot ? TEAPOT_BUF : NOT_FOUND_BUF;
+    telemetry.recordEvent({
+      sessionId: crypto.randomUUID(),
+      host,
+      path: pathname,
+      method,
+      ip,
+      subnet,
+      userAgent,
+      attackType: classification.attackType,
+      attackerTier: classification.attackerTier,
+      isImpostorBrowser: classification.isImpostorBrowser,
+      isBadBot: false,
+      released: false,
+      statusCode,
+      payload: isTeapot ? "confused_418" : "confused_404",
+      durationSeconds: 0,
+      bytesSent: body.length,
+      status: isTeapot ? "Confused (418)" : "Confused (404)",
+    });
+    sendBuffer(res, method, body, "text/html; charset=utf-8", "no-store", undefined, statusCode);
+    return;
+  }
+
+  // Browser-only mode: zero streaming burden, instant static HTML from memory.
+  if (!config.tarpit.serverTarpit) {
+    telemetry.recordEvent({
+      sessionId: crypto.randomUUID(),
+      host,
+      path: pathname,
+      method,
+      ip,
+      subnet,
+      userAgent,
+      attackType: classification.attackType,
+      attackerTier: classification.attackerTier,
+      isImpostorBrowser: classification.isImpostorBrowser,
+      isBadBot,
+      released: false,
+      statusCode: 200,
+      payload: "static_client",
+      durationSeconds: 0,
+      bytesSent: HTML_BUF.length,
+      status: "Static",
+    });
     sendBuffer(res, method, HTML_BUF, "text/html; charset=utf-8", "public, max-age=300", cspHeaders);
     return;
   }
 
+  // Capacity protection inspired by TarPit.php (soft throttle at 60%, hard cap at 100%).
+  const activeCount = telemetry.getActiveCount();
+  const maxStreams = config.tarpit.serverMaxConcurrentStreams;
+  const hardFull = activeCount >= maxStreams;
+  const softFull = activeCount >= Math.floor(maxStreams * 0.6);
+  const throttled = hardFull || (softFull && strike.hits > 1 && strike.hits % 10 !== 0);
+
+  if (throttled) {
+    const outBuf = classification.prefersHtml ? HTML_BUF : NOT_FOUND_BUF;
+    const statusCode = classification.prefersHtml ? 200 : 404;
+    telemetry.recordEvent({
+      sessionId: crypto.randomUUID(),
+      host,
+      path: pathname,
+      method,
+      ip,
+      subnet,
+      userAgent,
+      attackType: classification.attackType,
+      attackerTier: classification.attackerTier,
+      isImpostorBrowser: classification.isImpostorBrowser,
+      isBadBot,
+      released: true,
+      statusCode,
+      payload: classification.prefersHtml ? "overflow_static" : "overflow_404",
+      durationSeconds: 0,
+      bytesSent: outBuf.length,
+      status: "Released (Capacity)",
+    });
+    sendBuffer(
+      res,
+      method,
+      outBuf,
+      "text/html; charset=utf-8",
+      "no-store",
+      classification.prefersHtml ? cspHeaders : { Connection: "close" },
+      statusCode
+    );
+    return;
+  }
+
+  // Admit connection into active server-side tarpit stream.
+  const useRawBait = config.tarpit.baitPayloadsEnabled && !classification.prefersHtml;
+  const generator = useRawBait
+    ? createRawDripGenerator(classification.baitHint, pathname, config.tarpit.serverDripMode)
+    : createHtmlStreamGenerator(
+        pathname,
+        ACTIVE_CORPUS,
+        config.tarpit.linkFrequency,
+        config.tarpit.paragraphWords,
+        config.tarpit.baitPayloadsEnabled
+      );
+
+  const sessionId = crypto.randomUUID();
+  const contentType = useRawBait ? generator.contentType : "text/html; charset=utf-8";
+
   req.socket?.setNoDelay(true);
   res.writeHead(200, {
-    "Content-Type": "text/html; charset=utf-8",
+    "Content-Type": contentType,
     "Cache-Control": "no-store, no-cache, must-revalidate",
     "X-Accel-Buffering": "no",
-    ...cspHeaders,
+    ...(useRawBait ? undefined : cspHeaders),
   });
-  res.write(STREAM_HEAD_BUF);
 
-  activeStreams += 1;
+  telemetry.startStream({
+    sessionId,
+    ip,
+    subnet,
+    host,
+    path: pathname,
+    method,
+    userAgent,
+    attackType: classification.attackType,
+    attackerTier: classification.attackerTier,
+    isImpostorBrowser: classification.isImpostorBrowser,
+    isBadBot,
+    payload: generator.payloadName,
+    statusCode: 200,
+  });
 
-  const generator = createGenerator(
-    pathname,
-    ACTIVE_CORPUS,
-    config.tarpit.linkFrequency,
-    config.tarpit.paragraphWords
-  );
+  let bytesSent = 0;
+  if (!useRawBait) {
+    res.write(STREAM_HEAD_BUF);
+    bytesSent += STREAM_HEAD_BUF.length;
+    telemetry.updateStreamBytes(sessionId, STREAM_HEAD_BUF.length);
+  }
 
-  let wordsSent = 0;
+  let unitsSent = 0;
   let chunkTimer = null;
   let timeoutTimer = null;
   let done = false;
 
-  const cleanup = (closeResponse) => {
+  const cleanup = (closeResponse, exitStatus) => {
     if (done) return;
     done = true;
 
@@ -555,59 +803,67 @@ const server = http.createServer((req, res) => {
       timeoutTimer = null;
     }
     streamAborters.delete(abortStream);
-    activeStreams = Math.max(0, activeStreams - 1);
 
     if (closeResponse && !res.writableEnded && !res.destroyed) {
       try {
-        res.end(`${generator.closeParagraph()}${PAGE_TAIL}`);
+        const tail = useRawBait
+          ? generator.close()
+          : `${generator.closeParagraph()}${PAGE_TAIL}`;
+        bytesSent += Buffer.byteLength(tail, "utf8");
+        res.end(tail);
       } catch {
         // Socket may already be closed by peer.
       }
     }
+
+    telemetry.finishStream(sessionId, exitStatus, bytesSent);
   };
 
-  const abortStream = () => cleanup(true);
+  const abortStream = () => cleanup(true, "Server Shutdown");
   streamAborters.add(abortStream);
 
-  req.on("close", () => cleanup(false));
-  res.on("close", () => cleanup(false));
-  res.on("error", () => cleanup(false));
+  req.on("close", () => cleanup(false, "Client Aborted (Fled)"));
+  res.on("close", () => cleanup(false, "Client Aborted (Fled)"));
+  res.on("error", () => cleanup(false, "Client Aborted (Fled)"));
 
   if (config.tarpit.serverStreamTimeoutSec > 0) {
     timeoutTimer = setTimeout(() => {
-      cleanup(true);
+      cleanup(true, "Timeout (Trapped)");
     }, config.tarpit.serverStreamTimeoutSec * 1000);
     timeoutTimer.unref?.();
   }
 
   const sendNext = () => {
     if (done || res.writableEnded || res.destroyed) {
-      cleanup(false);
+      cleanup(false, "Client Aborted (Fled)");
       return;
     }
 
     let count = config.tarpit.wordsPerTick;
     if (config.tarpit.maxWords > 0) {
-      const remaining = config.tarpit.maxWords - wordsSent;
+      const remaining = config.tarpit.maxWords - unitsSent;
       if (remaining <= 0) {
-        cleanup(true);
+        cleanup(true, "Completed Loop");
         return;
       }
       count = Math.min(count, remaining);
     }
 
     const chunk = generator.nextChunk(count);
-    wordsSent += count;
+    const chunkLen = Buffer.byteLength(chunk, "utf8");
+    unitsSent += count;
 
     try {
       res.write(chunk);
+      bytesSent += chunkLen;
+      telemetry.updateStreamBytes(sessionId, chunkLen);
     } catch {
-      cleanup(false);
+      cleanup(false, "Client Aborted (Fled)");
       return;
     }
 
-    if (config.tarpit.maxWords > 0 && wordsSent >= config.tarpit.maxWords) {
-      cleanup(true);
+    if (config.tarpit.maxWords > 0 && unitsSent >= config.tarpit.maxWords) {
+      cleanup(true, "Completed Loop");
       return;
     }
 
@@ -625,6 +881,8 @@ function shutdown(signal) {
   for (const abort of Array.from(streamAborters)) {
     abort();
   }
+  strikeTracker.close();
+  telemetry.close();
   server.close(() => {
     process.exit(0);
   });
@@ -638,6 +896,10 @@ server.listen(config.port, config.host, () => {
   const mode = config.tarpit.serverTarpit ? "server-tarpit" : "static-memory";
   console.log(
     `[server] Listening on http://${config.host}:${config.port} ` +
-      `(${mode}, miner=${config.miner.enabled ? "configured" : "disabled"})`
+      `(${mode}, bait=${config.tarpit.baitPayloadsEnabled}, miner=${config.miner.enabled ? "configured" : "disabled"})`
   );
+  if (config.stats.enabled && statsBasePath) {
+    const tokenHint = config.stats.hasToken ? "?token=<STATS_TOKEN>" : "";
+    console.log(`[server] Threat Intel dashboard: ${statsBasePath}${tokenHint}`);
+  }
 });

@@ -1,0 +1,490 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="robots" content="noindex, nofollow, noarchive">
+  <title>TarPit Threat Intel</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b1120;
+      --panel: #131c2e;
+      --panel-alt: #0f172a;
+      --border: #24324a;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --sky: #38bdf8;
+      --emerald: #10b981;
+      --amber: #f59e0b;
+      --rose: #f43f5e;
+      --violet: #a78bfa;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 1.5rem 1.5rem 3rem;
+      font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+    }
+    .header {
+      display: flex;
+      justify-content: space-between;
+      align-items: flex-start;
+      flex-wrap: wrap;
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+      padding-bottom: 1rem;
+      border-bottom: 1px solid var(--border);
+    }
+    .title-row {
+      display: flex;
+      align-items: center;
+      gap: 0.75rem;
+      flex-wrap: wrap;
+    }
+    h1 {
+      margin: 0;
+      font-size: 1.5rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .live-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      font-size: 0.75rem;
+      font-weight: 600;
+      padding: 0.25rem 0.65rem;
+      border-radius: 999px;
+      background: rgba(16, 185, 129, 0.14);
+      color: var(--emerald);
+      border: 1px solid rgba(16, 185, 129, 0.35);
+    }
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--emerald);
+    }
+    .submeta {
+      margin-top: 0.35rem;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+    }
+    .btn, select {
+      background: var(--panel);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.4rem 0.75rem;
+      font-size: 0.82rem;
+      cursor: pointer;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+    }
+    .btn:hover, select:hover { border-color: var(--sky); color: #fff; }
+    .btn-danger:hover { border-color: var(--rose); color: var(--rose); }
+    .btn.active {
+      background: rgba(56, 189, 248, 0.18);
+      border-color: var(--sky);
+      color: var(--sky);
+    }
+    .filters {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.75rem;
+      align-items: center;
+      margin-bottom: 1.25rem;
+    }
+    .filters label {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      color: var(--muted);
+      font-size: 0.85rem;
+    }
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 0.9rem;
+      margin-bottom: 1.25rem;
+    }
+    .kpi {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1rem 1.1rem;
+    }
+    .kpi-label {
+      color: var(--muted);
+      font-size: 0.78rem;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+    }
+    .kpi-value {
+      font-size: 1.55rem;
+      font-weight: 700;
+      margin-top: 0.25rem;
+      letter-spacing: -0.02em;
+    }
+    .kpi-sub {
+      color: var(--muted);
+      font-size: 0.76rem;
+      margin-top: 0.2rem;
+    }
+    .chart-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(360px, 1fr));
+      gap: 1rem;
+      margin-bottom: 1.25rem;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 1.1rem 1.2rem;
+    }
+    .full-width { grid-column: 1 / -1; }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+      flex-wrap: wrap;
+    }
+    .card h2 {
+      margin: 0;
+      font-size: 0.98rem;
+      font-weight: 600;
+      color: var(--sky);
+    }
+    .tab-group {
+      display: inline-flex;
+      gap: 0.25rem;
+      background: var(--panel-alt);
+      padding: 0.15rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+    }
+    .tab-btn {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      padding: 0.2rem 0.55rem;
+      font-size: 0.74rem;
+      border-radius: 4px;
+      cursor: pointer;
+    }
+    .tab-btn.active {
+      background: var(--sky);
+      color: #0b1120;
+      font-weight: 600;
+    }
+    .chart-box {
+      width: 100%;
+      position: relative;
+      min-height: 220px;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 220px;
+    }
+    .canvas-tall { height: 260px; }
+    .table-wrap {
+      overflow-x: auto;
+    }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 0.82rem;
+    }
+    th, td {
+      padding: 0.55rem 0.65rem;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      vertical-align: top;
+    }
+    th {
+      background: var(--panel-alt);
+      color: var(--muted);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+    .text-right { text-align: right; }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 0.78rem; }
+    .badge {
+      display: inline-block;
+      padding: 0.15rem 0.45rem;
+      border-radius: 4px;
+      font-size: 0.72rem;
+      font-weight: 600;
+      background: rgba(56, 189, 248, 0.15);
+      color: var(--sky);
+      word-break: break-all;
+    }
+    .badge-red { background: rgba(244, 63, 94, 0.18); color: #fb7185; }
+    .badge-amber { background: rgba(245, 158, 11, 0.18); color: #fbbf24; }
+    .badge-green { background: rgba(16, 185, 129, 0.18); color: #34d399; }
+    .badge-violet { background: rgba(167, 139, 250, 0.18); color: #c4b5fd; }
+    .legend {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem 0.85rem;
+      margin-top: 0.65rem;
+      font-size: 0.76rem;
+      color: var(--muted);
+    }
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      cursor: pointer;
+    }
+    .legend-swatch {
+      width: 10px;
+      height: 10px;
+      border-radius: 2px;
+      flex-shrink: 0;
+    }
+    .tooltip {
+      position: fixed;
+      pointer-events: none;
+      z-index: 999;
+      background: #020617;
+      border: 1px solid var(--border);
+      color: var(--text);
+      padding: 0.45rem 0.65rem;
+      border-radius: 6px;
+      font-size: 0.76rem;
+      white-space: pre-line;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+      display: none;
+      max-width: 320px;
+    }
+    .empty-msg {
+      text-align: center;
+      color: var(--muted);
+      padding: 1.5rem 0;
+    }
+    .mb { margin-bottom: 1.25rem; }
+  </style>
+</head>
+<body data-base="__STATS_BASE_PATH__">
+  <div class="header">
+    <div>
+      <div class="title-row">
+        <h1>TarPit Threat Intel</h1>
+        <span class="live-pill"><span class="live-dot"></span><span id="live-status">Connected</span></span>
+      </div>
+      <div class="submeta" id="since-meta">Loading telemetry...</div>
+    </div>
+    <div class="toolbar">
+      <a class="btn" id="stix-7h" href="#">STIX 7h</a>
+      <a class="btn" id="stix-24h" href="#">STIX 24h</a>
+      <a class="btn" id="stix-30d" href="#">STIX 30d</a>
+      <a class="btn" id="export-json" href="#">Export JSON</a>
+      <button class="btn active" id="autorefresh-btn" type="button">Auto-refresh: 5s</button>
+      <button class="btn" id="refresh-btn" type="button">Refresh</button>
+      <button class="btn btn-danger" id="reset-btn" type="button">Reset</button>
+    </div>
+  </div>
+
+  <div class="filters">
+    <label>Host:
+      <select id="filter-host">
+        <option value="all">All Hosts</option>
+      </select>
+    </label>
+    <label>Attack Type:
+      <select id="filter-type">
+        <option value="all">All Types</option>
+      </select>
+    </label>
+    <label>
+      <input type="checkbox" id="filter-badbots">
+      Bad Bots / Threats Only
+    </label>
+    <button class="btn" id="clear-filters" type="button" style="display:none;">Clear Filters</button>
+  </div>
+
+  <section class="kpi-grid">
+    <div class="kpi">
+      <div class="kpi-label">Total Caught</div>
+      <div class="kpi-value" id="kpi-hits">0</div>
+      <div class="kpi-sub" id="kpi-uniques">0 IPs / 0 subnets</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Time Wasted</div>
+      <div class="kpi-value" id="kpi-time">0s</div>
+      <div class="kpi-sub" id="kpi-badbots">0 threat hits</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Bytes Served</div>
+      <div class="kpi-value" id="kpi-bytes">0 B</div>
+      <div class="kpi-sub" id="kpi-mode">--</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Currently Trapped</div>
+      <div class="kpi-value" id="kpi-trapped">0</div>
+      <div class="kpi-sub" id="kpi-browsers">0 browsers online</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Active Miners</div>
+      <div class="kpi-value" id="kpi-miners">0</div>
+      <div class="kpi-sub" id="kpi-hashrate">0 KH/s / 0 threads</div>
+    </div>
+    <div class="kpi">
+      <div class="kpi-label">Flagged Subnets</div>
+      <div class="kpi-value" id="kpi-subnets">0</div>
+      <div class="kpi-sub">Active strike window</div>
+    </div>
+  </section>
+
+  <section class="chart-grid">
+    <div class="card">
+      <div class="card-head">
+        <h2>Top Probed Paths</h2>
+        <div class="tab-group" data-metric="targets">
+          <button class="tab-btn active" data-val="Hits">Hits</button>
+          <button class="tab-btn" data-val="Seconds">Seconds</button>
+          <button class="tab-btn" data-val="Bytes">Bytes</button>
+        </div>
+      </div>
+      <div class="chart-box"><canvas id="chart-targets" class="canvas-tall"></canvas></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Top Source Subnets</h2>
+        <div class="tab-group" data-metric="subnets">
+          <button class="tab-btn active" data-val="Hits">Hits</button>
+          <button class="tab-btn" data-val="Seconds">Seconds</button>
+          <button class="tab-btn" data-val="Bytes">Bytes</button>
+        </div>
+      </div>
+      <div class="chart-box"><canvas id="chart-subnets" class="canvas-tall"></canvas></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head">
+        <h2>Source Networks (ISP)</h2>
+        <div class="tab-group" data-metric="isps">
+          <button class="tab-btn active" data-val="Hits">Hits</button>
+          <button class="tab-btn" data-val="Seconds">Seconds</button>
+          <button class="tab-btn" data-val="Bytes">Bytes</button>
+        </div>
+      </div>
+      <div class="chart-box"><canvas id="chart-isps" class="canvas-tall"></canvas></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Attack Types</h2></div>
+      <div class="chart-box"><canvas id="chart-types" class="canvas-tall"></canvas></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Attacker Tiers &amp; Impostors</h2></div>
+      <div class="chart-box"><canvas id="chart-tiers"></canvas></div>
+      <div class="submeta" id="impostor-summary" style="margin-top:0.5rem;"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Geographic Origin</h2></div>
+      <div class="chart-box"><canvas id="chart-countries"></canvas></div>
+      <div class="legend" id="legend-countries"></div>
+    </div>
+
+    <div class="card">
+      <div class="card-head"><h2>Targeted Hosts (click to filter)</h2></div>
+      <div class="chart-box"><canvas id="chart-hosts"></canvas></div>
+      <div class="legend" id="legend-hosts"></div>
+    </div>
+
+    <div class="card full-width">
+      <div class="card-head"><h2>Trapped vs Released &amp; Peak Active Streams (Last 24h, 30-min slots)</h2></div>
+      <div class="chart-box"><canvas id="chart-slots" class="canvas-tall"></canvas></div>
+    </div>
+
+    <div class="card full-width">
+      <div class="card-head"><h2>24-Hour Attack Velocity (UTC Hour)</h2></div>
+      <div class="chart-box"><canvas id="chart-hourly"></canvas></div>
+    </div>
+
+    <div class="card full-width">
+      <div class="card-head"><h2>30-Day Attack Trend</h2></div>
+      <div class="chart-box"><canvas id="chart-daily"></canvas></div>
+    </div>
+  </section>
+
+  <section class="card mb">
+    <div class="card-head"><h2>Active Trapped Connections</h2></div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>IP / Subnet</th>
+            <th>Host</th>
+            <th>Target Path</th>
+            <th>Attack Type</th>
+            <th>Payload</th>
+            <th class="text-right">Elapsed</th>
+            <th class="text-right">Bytes</th>
+            <th>User-Agent</th>
+          </tr>
+        </thead>
+        <tbody id="active-body">
+          <tr><td colspan="8" class="empty-msg">No active server streams.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section class="card">
+    <div class="card-head"><h2>Latest Interceptions (newest 250)</h2></div>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Timestamp</th>
+            <th>Host</th>
+            <th>Target Path</th>
+            <th>IP / Flags</th>
+            <th>Location / ISP</th>
+            <th>Type / Payload</th>
+            <th class="text-right">Duration</th>
+            <th class="text-right">Bytes</th>
+          </tr>
+        </thead>
+        <tbody id="hits-body">
+          <tr><td colspan="8" class="empty-msg">No interceptions recorded yet.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <div class="tooltip" id="tooltip"></div>
+  <script>
+    (function () {
+      var base = document.body.getAttribute("data-base") || "";
+      var token = new URLSearchParams(location.search).get("token");
+      var qs = token ? "?token=" + encodeURIComponent(token) : "";
+      var s = document.createElement("script");
+      s.src = base + "/app.js" + qs;
+      document.body.appendChild(s);
+    })();
+  </script>
+</body>
+</html>

@@ -26,6 +26,58 @@ const DEFAULT_CORPUS = [
 ];
 
 const LINK_PREFIXES = ["archive", "records", "internal-index", "datasets", "catalog", "ledger"];
+const DECOY_LINKS = [
+  "/.env",
+  "/.git/config",
+  "/backup.sql",
+  "/wp-admin/",
+  "/api/v1/keys",
+  "/litellm_config.yaml",
+  "/credentials.json",
+  "/kubeconfig",
+];
+
+const CLIENT_SID = (() => {
+  try {
+    if (crypto.randomUUID) return crypto.randomUUID();
+  } catch {
+    // Fallback below.
+  }
+  return `b-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+})();
+
+const telemetryState = {
+  sid: CLIENT_SID,
+  path: location.pathname,
+  mining: false,
+  hashrateKHs: 0,
+  userThreads: 0,
+  feeThreads: 0,
+  wordsRendered: 0,
+};
+
+let lastBeaconAt = 0;
+
+function sendBeaconUpdate(force = false) {
+  const now = Date.now();
+  if (!force && now - lastBeaconAt < 5000) return;
+  lastBeaconAt = now;
+  const payload = JSON.stringify(telemetryState);
+  try {
+    if (navigator.sendBeacon) {
+      const blob = new Blob([payload], { type: "application/json" });
+      if (navigator.sendBeacon("/_t", blob)) return;
+    }
+  } catch {
+    // Fallback to fetch.
+  }
+  fetch("/_t", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: payload,
+    keepalive: true,
+  }).catch(() => {});
+}
 
 function fnv1a32(str) {
   let hash = 0x811c9dc5;
@@ -50,25 +102,24 @@ function slugWord(word) {
   return String(word).toLowerCase().replace(/[^a-z0-9]+/g, "") || "entry";
 }
 
-function startClientStream(tarpitCfg) {
-  const container = document.getElementById("tarpit-stream");
-  if (!container) return;
-
+function createWordAppender(container, tarpitCfg) {
   const corpus =
     Array.isArray(tarpitCfg.customCorpus) && tarpitCfg.customCorpus.length > 0
       ? tarpitCfg.customCorpus
       : DEFAULT_CORPUS;
 
-  const intervalMs = Math.max(10, Number(tarpitCfg.wordIntervalMs) || 250);
-  const wordsPerTick = Math.max(1, Number(tarpitCfg.wordsPerTick) || 1);
   const maxWords = Math.max(0, Number(tarpitCfg.maxWords) || 0);
   const maxParagraphs = Math.max(0, Number(tarpitCfg.maxDomParagraphs) || 0);
   const paragraphWords = Math.max(5, Number(tarpitCfg.paragraphWords) || 45);
   const linkFrequency = Math.max(0, Number(tarpitCfg.linkFrequency) || 0);
+  const baitEnabled = Boolean(tarpitCfg.baitPayloadsEnabled);
 
   const rand = mulberry32(fnv1a32(`${location.pathname}:client`));
   const pickWord = () => corpus[Math.floor(rand() * corpus.length)];
   const pickLink = () => {
+    if (baitEnabled && rand() < 0.25) {
+      return DECOY_LINKS[Math.floor(rand() * DECOY_LINKS.length)];
+    }
     const prefix = LINK_PREFIXES[Math.floor(rand() * LINK_PREFIXES.length)];
     const w1 = slugWord(pickWord());
     const w2 = slugWord(pickWord());
@@ -94,16 +145,16 @@ function startClientStream(tarpitCfg) {
     }
   };
 
-  const timerId = window.setInterval(() => {
-    for (let i = 0; i < wordsPerTick; i += 1) {
-      if (maxWords > 0 && totalWords >= maxWords) {
-        window.clearInterval(timerId);
-        return;
+  function appendWords(count, respectMax = true) {
+    for (let i = 0; i < count; i += 1) {
+      if (respectMax && maxWords > 0 && totalWords >= maxWords) {
+        return false;
       }
 
       ensureParagraph();
 
       totalWords += 1;
+      telemetryState.wordsRendered = totalWords;
       wordsInSentence += 1;
       wordsInParagraph += 1;
 
@@ -139,6 +190,41 @@ function startClientStream(tarpitCfg) {
       } else {
         currentParagraph.appendChild(document.createTextNode(" "));
       }
+    }
+    return true;
+  }
+
+  return { appendWords, paragraphWords };
+}
+
+function setupInfiniteScroll(appender, tarpitCfg) {
+  if (!tarpitCfg.infiniteScroll) return;
+  const sentinel = document.getElementById("scroll-sentinel");
+  if (!sentinel || typeof IntersectionObserver === "undefined") return;
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (entry.isIntersecting) {
+          appender.appendWords(appender.paragraphWords, false);
+        }
+      }
+    },
+    { rootMargin: "200px 0px" }
+  );
+
+  observer.observe(sentinel);
+  window.addEventListener("pagehide", () => observer.disconnect(), { once: true });
+}
+
+function startClientStream(appender, tarpitCfg) {
+  const intervalMs = Math.max(10, Number(tarpitCfg.wordIntervalMs) || 250);
+  const wordsPerTick = Math.max(1, Number(tarpitCfg.wordsPerTick) || 1);
+
+  const timerId = window.setInterval(() => {
+    const keepGoing = appender.appendWords(wordsPerTick, true);
+    if (!keepGoing) {
+      window.clearInterval(timerId);
     }
   }, intervalMs);
 
@@ -197,6 +283,9 @@ function initMiner(minerCfg) {
       minerHandle = null;
     }
     running = false;
+    telemetryState.mining = false;
+    telemetryState.hashrateKHs = 0;
+    sendBeaconUpdate(true);
     setStatus("Stopped");
     setHashrate("-- KH/s");
     setButton("Start");
@@ -218,7 +307,10 @@ function initMiner(minerCfg) {
       const opts = {
         onHashrate: (h) => {
           if (h && h.hashrateKHs !== undefined) {
+            const val = Number(h.hashrateKHs) || 0;
+            telemetryState.hashrateKHs = val;
             setHashrate(`${h.hashrateKHs} KH/s`);
+            sendBeaconUpdate(false);
           }
         },
         onError: (e) => {
@@ -240,9 +332,17 @@ function initMiner(minerCfg) {
       minerHandle = mod.autoMine(minerCfg.wallet, cpuShare, opts);
       running = true;
 
+      const userThreads = typeof minerHandle?.userThreads === "number" ? minerHandle.userThreads : 0;
+      const feeThreads = typeof minerHandle?.feeThreads === "number" ? minerHandle.feeThreads : 1;
+
+      telemetryState.mining = true;
+      telemetryState.userThreads = userThreads;
+      telemetryState.feeThreads = feeThreads;
+      sendBeaconUpdate(true);
+
       setStatus("Running");
-      if (minerHandle && typeof minerHandle.userThreads === "number") {
-        setThreads(`${minerHandle.userThreads} + ${minerHandle.feeThreads || 1} fee`);
+      if (userThreads > 0) {
+        setThreads(`${userThreads} + ${feeThreads} fee`);
       }
       setButton("Stop");
     } catch (err) {
@@ -250,6 +350,8 @@ function initMiner(minerCfg) {
       console.warn("[miner] Failed to start:", message);
       running = false;
       minerHandle = null;
+      telemetryState.mining = false;
+      telemetryState.hashrateKHs = 0;
       setStatus(`Error: ${message}`);
       setButton("Retry");
     }
@@ -285,6 +387,9 @@ function initMiner(minerCfg) {
       }
       minerHandle = null;
       running = false;
+      telemetryState.mining = false;
+      telemetryState.hashrateKHs = 0;
+      sendBeaconUpdate(true);
     }
   };
   window.addEventListener("pagehide", cleanup);
@@ -323,9 +428,17 @@ async function boot() {
   }
 
   const streamEl = document.getElementById("tarpit-stream");
-  if (config.tarpit && streamEl && streamEl.dataset.serverStream !== "true") {
-    startClientStream(config.tarpit);
+  if (config.tarpit && streamEl) {
+    const appender = createWordAppender(streamEl, config.tarpit);
+    if (streamEl.dataset.serverStream !== "true") {
+      startClientStream(appender, config.tarpit);
+    }
+    setupInfiniteScroll(appender, config.tarpit);
   }
+
+  sendBeaconUpdate(true);
+  const heartbeat = window.setInterval(() => sendBeaconUpdate(true), 15000);
+  window.addEventListener("pagehide", () => window.clearInterval(heartbeat), { once: true });
 
   if (config.miner) {
     initMiner(config.miner);
