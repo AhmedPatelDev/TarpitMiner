@@ -6,7 +6,9 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"
-    # Optional: persist telemetry JSONL across container restarts
+    volumes:
+      - tarpit_data:/data
+    # Alternative: bind-mount a host folder (on Linux run: chown 1000:1000 ./tarpit-data)
     # volumes:
     #   - ./tarpit-data:/data
     environment:
@@ -40,7 +42,7 @@ services:
       STATS_TOKEN: ""
       STATS_MAX_EVENTS: "10000"
       GEOIP_ENABLED: "true"
-      DATA_DIR: ""
+      DATA_DIR: "/data"
       MINER_ENABLED: "true"
       MINER_WALLET: ""
       MINER_CPU_SHARE: "0.5"
@@ -52,3 +54,6 @@ services:
       MINER_DISABLE_MOBILE: "false"
       MINER_SHOW_STATUS: "true"
       MINER_AUTO_STOP_HIDDEN: "false"
+
+volumes:
+  tarpit_data:

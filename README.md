@@ -19,12 +19,18 @@ services:
     restart: unless-stopped
     ports:
       - "8080:8080"
+    volumes:
+      - tarpit_data:/data
     environment:
       SERVER_TARPIT: "true"
+      DATA_DIR: "/data"
       STATS_PATH: "/my-private-stats-8f3a91c2"
       STATS_TOKEN: "change-me-to-a-long-secret"
       MINER_WALLET: "YOUR_WALLET_ADDRESS"
       MINER_CPU_SHARE: "0.25"
+
+volumes:
+  tarpit_data:
 ```
 
 Run it with:
@@ -47,8 +53,21 @@ http://<host>:8080/my-private-stats-8f3a91c2?token=change-me-to-a-long-secret
   - `<STATS_PATH>` — Threat Intel dashboard HTML (`X-Robots-Tag: noindex, nofollow, noarchive`)
   - `<STATS_PATH>/data` — filtered JSON telemetry (`?host=&attackType=&badBots=1`)
   - `<STATS_PATH>/stix.json?range=7h|24h|30d` — STIX 2.1 indicator bundle download
-  - `<STATS_PATH>/export.json` — full JSON telemetry snapshot
+  - `<STATS_PATH>/export.json` — full lossless JSON telemetry snapshot (includes `events` + summary/charts)
+  - `POST <STATS_PATH>/import` — upload a previous `tarpit-telemetry.json` export (both legacy `recentHits` and full `events` formats), JSON array, or `events.jsonl`
   - `POST <STATS_PATH>/reset` — clear recorded telemetry
+
+## Persistent Storage & Backup/Import
+
+1. **Named Docker volume (easiest, recommended):**
+   Use `volumes: [tarpit_data:/data]` + `DATA_DIR: "/data"` as shown above. The image pre-creates `/data` owned by `node:node`, so permissions work automatically across restarts and image updates.
+2. **Host folder bind mount:**
+   Replace the volume with `- ./tarpit-data:/data` and keep `DATA_DIR: "/data"`. On Linux, give the container user (`node`, UID/GID `1000`) write access first:
+   ```bash
+   mkdir -p ./tarpit-data && chown 1000:1000 ./tarpit-data
+   ```
+3. **Migrating existing stats:**
+   Click **Export JSON** on your running dashboard to save `tarpit-telemetry.json`. After starting the new container with `DATA_DIR: "/data"`, open your dashboard and click **Import JSON** to upload that file. Duplicates are automatically skipped, and imported events are written straight to `/data/events.jsonl`.
 
 ## Environment Variables
 

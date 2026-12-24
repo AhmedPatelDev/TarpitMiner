@@ -49,6 +49,8 @@ ENV PORT=8080 \
     MINER_SHOW_STATUS="true" \
     MINER_AUTO_STOP_HIDDEN="false"
 
+RUN mkdir -p /data && chown node:node /data
+
 USER node
 
 EXPOSE 8080

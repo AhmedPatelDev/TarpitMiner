@@ -455,6 +455,7 @@ function handleStatsRoute(req, res, method, parsedUrl) {
     pathname === `${statsBasePath}/data` ||
     pathname === `${statsBasePath}/stix.json` ||
     pathname === `${statsBasePath}/export.json` ||
+    pathname === `${statsBasePath}/import` ||
     pathname === `${statsBasePath}/reset`;
 
   if (!isStatsPath) return false;
@@ -499,11 +500,55 @@ function handleStatsRoute(req, res, method, parsedUrl) {
   }
 
   if (pathname === `${statsBasePath}/export.json` && (method === "GET" || method === "HEAD")) {
-    const data = telemetry.getDashboardData();
+    const data = telemetry.exportAllData();
     const body = Buffer.from(JSON.stringify(data, null, 2), "utf8");
     sendBuffer(res, method, body, "application/json; charset=utf-8", "no-store", {
       ...noIndexHeaders,
       "Content-Disposition": 'attachment; filename="tarpit-telemetry.json"',
+    });
+    return true;
+  }
+
+  if (pathname === `${statsBasePath}/import` && method === "POST") {
+    const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
+    const chunks = [];
+    let totalBytes = 0;
+    let aborted = false;
+
+    req.on("data", (chunk) => {
+      if (aborted) return;
+      totalBytes += chunk.length;
+      if (totalBytes > MAX_IMPORT_BYTES) {
+        aborted = true;
+        const body = Buffer.from(JSON.stringify({ ok: false, error: "Import payload exceeds 20 MB limit" }), "utf8");
+        sendBuffer(res, "GET", body, "application/json; charset=utf-8", "no-store", noIndexHeaders, 413);
+        req.destroy();
+        return;
+      }
+      chunks.push(chunk);
+    });
+
+    req.on("end", () => {
+      if (aborted) return;
+      try {
+        const raw = Buffer.concat(chunks).toString("utf8");
+        const result = telemetry.importEvents(raw);
+        const body = Buffer.from(JSON.stringify({ ok: true, ...result }), "utf8");
+        sendBuffer(res, "GET", body, "application/json; charset=utf-8", "no-store", noIndexHeaders, 200);
+      } catch (err) {
+        const body = Buffer.from(
+          JSON.stringify({ ok: false, error: err?.message || "Invalid import file" }),
+          "utf8"
+        );
+        sendBuffer(res, "GET", body, "application/json; charset=utf-8", "no-store", noIndexHeaders, 400);
+      }
+    });
+
+    req.on("error", () => {
+      if (!aborted && !res.headersSent) {
+        res.writeHead(400, { "Content-Type": "application/json; charset=utf-8", ...noIndexHeaders });
+        res.end(JSON.stringify({ ok: false, error: "Upload interrupted" }));
+      }
     });
     return true;
   }

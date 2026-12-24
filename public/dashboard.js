@@ -542,6 +542,42 @@
     evt.currentTarget.textContent = autoRefresh ? "Auto-refresh: 5s" : "Auto-refresh: OFF";
     scheduleRefresh();
   });
+  document.getElementById("import-btn").addEventListener("click", () => {
+    document.getElementById("import-file").click();
+  });
+
+  document.getElementById("import-file").addEventListener("change", async (evt) => {
+    const input = evt.currentTarget;
+    const file = input.files && input.files[0];
+    if (!file) return;
+
+    const btn = document.getElementById("import-btn");
+    const originalLabel = btn.textContent;
+    btn.textContent = "Importing...";
+    btn.disabled = true;
+
+    try {
+      const text = await file.text();
+      const res = await fetch(withToken("/import"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: text,
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok || !result.ok) {
+        throw new Error(result.error || `HTTP ${res.status}`);
+      }
+      alert(`Imported ${result.imported} event(s), skipped ${result.skipped} duplicate(s). Total stored: ${result.total}.`);
+      await fetchData();
+    } catch (err) {
+      alert(`Import failed: ${err?.message || err}`);
+    } finally {
+      input.value = "";
+      btn.textContent = originalLabel;
+      btn.disabled = false;
+    }
+  });
+
   document.getElementById("reset-btn").addEventListener("click", async () => {
     if (!confirm("Clear all recorded tarpit telemetry?")) return;
     await fetch(withToken("/reset"), { method: "POST" });
