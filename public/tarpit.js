@@ -51,7 +51,7 @@ function slugWord(word) {
 }
 
 function startClientStream(tarpitCfg) {
-  const container = document.getElementById("client-stream");
+  const container = document.getElementById("tarpit-stream");
   if (!container) return;
 
   const corpus =
@@ -322,7 +322,8 @@ async function boot() {
     document.title = `${config.siteTitle} — ${location.pathname}`;
   }
 
-  if (config.tarpit) {
+  const streamEl = document.getElementById("tarpit-stream");
+  if (config.tarpit && streamEl && streamEl.dataset.serverStream !== "true") {
     startClientStream(config.tarpit);
   }
 

@@ -88,6 +88,35 @@ function buildRobotsTxt(policy) {
   return "User-agent: *\nAllow: /\n";
 }
 
+const DEFAULT_CORPUS = [
+  "archive", "index", "record", "ledger", "catalog", "reference", "protocol", "manifest",
+  "registry", "appendix", "section", "chapter", "fragment", "sequence", "snapshot", "buffer",
+  "segment", "payload", "checksum", "digest", "header", "footer", "metadata", "schema",
+  "cursor", "offset", "pointer", "vector", "matrix", "stream", "packet", "frame",
+  "channel", "conduit", "gateway", "bridge", "relay", "node", "cluster", "shard",
+  "replica", "mirror", "volume", "sector", "block", "chunk", "entry", "token",
+  "marker", "symbol", "clause", "syntax", "parser", "lexer", "graph", "vertex",
+  "branch", "leaf", "root", "parent", "child", "sibling", "depth", "breadth",
+  "epoch", "timestamp", "interval", "duration", "latency", "jitter", "cadence", "horizon",
+  "window", "sample", "signal", "carrier", "metric", "counter", "gauge", "summary",
+  "vectorial", "tabular", "nominal", "ordinal", "lexical", "semantic", "structural", "temporal",
+  "durable", "mutable", "immutable", "cached", "deferred", "pending", "queued", "staged",
+  "sealed", "verified", "audited", "tracked", "routed", "mapped", "nested", "linked",
+  "derived", "aligned", "bounded", "shifted", "folded", "merged", "sorted", "hashed",
+  "encoded", "decoded", "indexed", "scanned", "parsed", "logged", "flushed", "drained",
+  "rebuilt", "rotated", "pinned", "pruned", "mirrored", "synced", "locked", "forked",
+  "across", "within", "beyond", "toward", "under", "through", "between", "against",
+  "without", "during", "before", "after", "along", "behind", "beside", "around",
+  "remains", "records", "retains", "resolves", "reports", "returns", "reviews", "renews",
+  "reflects", "contains", "confirms", "connects", "compares", "collects", "combines", "anchors",
+  "observes", "forwards", "preserves", "describes", "indicates", "maintains", "references", "continues",
+  "document", "bulletin", "dossier", "journal", "register", "chronicle", "inventory", "directory",
+  "abstract", "excerpt", "footnote", "revision", "edition", "annex", "schedule", "summary",
+  "network", "storage", "session", "context", "pipeline", "process", "handler", "adapter",
+];
+
+const LINK_PREFIXES = ["archive", "records", "internal-index", "datasets", "catalog", "ledger"];
+
 const rawPoolPort = String(process.env.MINER_POOL_PORT || "").trim();
 const parsedPoolPort = rawPoolPort ? Number.parseInt(rawPoolPort, 10) : null;
 
@@ -110,6 +139,9 @@ const config = {
   robotsPolicy: parseEnum(process.env.ROBOTS_POLICY, ["allow", "disallow", "trap"], "allow"),
 
   tarpit: {
+    serverTarpit: parseBool(process.env.SERVER_TARPIT, false),
+    serverStreamTimeoutSec: parseIntEnv(process.env.SERVER_STREAM_TIMEOUT_SEC, 300, 0),
+    serverMaxConcurrentStreams: parseIntEnv(process.env.SERVER_MAX_CONCURRENT_STREAMS, 200, 1),
     wordIntervalMs: parseIntEnv(process.env.WORD_INTERVAL_MS, 250, 10),
     wordsPerTick: parseIntEnv(process.env.WORDS_PER_TICK, 1, 1),
     maxWords: parseIntEnv(process.env.MAX_WORDS, 0, 0),
@@ -141,6 +173,8 @@ const PUBLIC_CONFIG = {
   miner: config.miner,
 };
 
+const ACTIVE_CORPUS = customCorpusWords.length > 0 ? customCorpusWords : DEFAULT_CORPUS;
+
 const CSP_HEADER = [
   "default-src 'self'",
   "script-src 'self' 'unsafe-inline' 'wasm-unsafe-eval'",
@@ -149,7 +183,103 @@ const CSP_HEADER = [
   "style-src 'self' 'unsafe-inline'",
 ].join("; ");
 
-function renderPageHtml() {
+function fnv1a32(str) {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < str.length; i += 1) {
+    hash ^= str.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return hash >>> 0;
+}
+
+function mulberry32(seed) {
+  let a = seed >>> 0;
+  return function next() {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function slugWord(word) {
+  return String(word).toLowerCase().replace(/[^a-z0-9]+/g, "") || "entry";
+}
+
+function createGenerator(seedString, corpus, linkFrequency, paragraphWords) {
+  const rand = mulberry32(fnv1a32(seedString));
+  let wordIndex = 0;
+  let sentenceLength = 10 + Math.floor(rand() * 11);
+  let wordsInSentence = 0;
+  let wordsInParagraph = 0;
+  let paragraphOpen = false;
+
+  const pickWord = () => corpus[Math.floor(rand() * corpus.length)];
+  const pickLink = () => {
+    const prefix = LINK_PREFIXES[Math.floor(rand() * LINK_PREFIXES.length)];
+    const w1 = slugWord(pickWord());
+    const w2 = slugWord(pickWord());
+    const num = Math.floor(rand() * 90000) + 10000;
+    return `/${prefix}/${w1}-${w2}/${num}`;
+  };
+
+  function nextChunk(count) {
+    let html = "";
+    for (let i = 0; i < count; i += 1) {
+      if (!paragraphOpen) {
+        html += "<p>";
+        paragraphOpen = true;
+      }
+
+      wordIndex += 1;
+      wordsInSentence += 1;
+      wordsInParagraph += 1;
+
+      const raw = pickWord();
+      let display = escapeHtml(raw);
+      if (wordsInSentence === 1 && raw.length > 0) {
+        display = escapeHtml(raw[0].toUpperCase() + raw.slice(1));
+      }
+
+      if (linkFrequency > 0 && wordIndex % linkFrequency === 0) {
+        const href = escapeHtml(pickLink());
+        html += `<a href="${href}">${display}</a>`;
+      } else {
+        html += display;
+      }
+
+      const endOfParagraph = wordsInParagraph >= paragraphWords;
+      const endOfSentence = wordsInSentence >= sentenceLength || endOfParagraph;
+
+      if (endOfSentence) {
+        html += ".";
+        wordsInSentence = 0;
+        sentenceLength = 10 + Math.floor(rand() * 11);
+      } else if (wordsInSentence > 3 && rand() < 0.08) {
+        html += ",";
+      }
+
+      if (endOfParagraph) {
+        html += "</p>\n";
+        paragraphOpen = false;
+        wordsInParagraph = 0;
+      } else {
+        html += " ";
+      }
+    }
+    return html;
+  }
+
+  function closeParagraph() {
+    if (!paragraphOpen) return "";
+    paragraphOpen = false;
+    return "</p>\n";
+  }
+
+  return { nextChunk, closeParagraph };
+}
+
+function renderPageHead(serverStreamActive) {
   const safeTitle = escapeHtml(config.siteTitle);
   const safeSubtitle = escapeHtml(config.siteSubtitle);
   const bootstrapJson = serializeForScript(PUBLIC_CONFIG);
@@ -276,24 +406,27 @@ function renderPageHtml() {
       <div id="page-path" class="path-tag">/</div>
     </header>
     ${minerBarHtml}
-    <section id="client-stream" aria-label="Indexed stream"></section>
-  </main>
-  <script>window.__TARPIT_CONFIG__=${bootstrapJson};import("/tarpit.js").catch(function(e){console.error(e);});</script>
-</body>
-</html>
+    <script>window.__TARPIT_CONFIG__=${bootstrapJson};import("/tarpit.js").catch(function(e){console.error(e);});</script>
+    <section id="tarpit-stream" data-server-stream="${serverStreamActive ? "true" : "false"}" aria-label="Indexed stream">
 `;
 }
 
-// Pre-load every response into memory once at startup for zero per-request CPU or disk I/O.
+const PAGE_TAIL = "    </section>\n  </main>\n</body>\n</html>\n";
+
+// Pre-load static responses into memory once at startup.
 const MINER_BUF = fs.readFileSync(MINER_PATH);
 const CLIENT_JS_BUF = fs.readFileSync(CLIENT_JS_PATH);
 const CONFIG_BUF = Buffer.from(JSON.stringify(PUBLIC_CONFIG), "utf8");
 const HEALTH_BUF = Buffer.from(
-  JSON.stringify({ ok: true, minerConfigured: config.miner.enabled }),
+  JSON.stringify({ ok: true, serverTarpit: false, minerConfigured: config.miner.enabled }),
   "utf8"
 );
 const ROBOTS_BUF = Buffer.from(buildRobotsTxt(config.robotsPolicy), "utf8");
-const HTML_BUF = Buffer.from(renderPageHtml(), "utf8");
+const HTML_BUF = Buffer.from(`${renderPageHead(false)}${PAGE_TAIL}`, "utf8");
+const STREAM_HEAD_BUF = Buffer.from(renderPageHead(true), "utf8");
+
+let activeStreams = 0;
+const streamAborters = new Set();
 
 function sendBuffer(res, method, buf, contentType, cacheControl, extraHeaders) {
   const headers = {
@@ -331,7 +464,21 @@ const server = http.createServer((req, res) => {
   }
 
   if (pathname === config.healthcheckPath) {
-    sendBuffer(res, method, HEALTH_BUF, "application/json; charset=utf-8", "no-store");
+    if (!config.tarpit.serverTarpit) {
+      sendBuffer(res, method, HEALTH_BUF, "application/json; charset=utf-8", "no-store");
+      return;
+    }
+    const body = Buffer.from(
+      JSON.stringify({
+        ok: true,
+        serverTarpit: true,
+        activeStreams,
+        maxConcurrentStreams: config.tarpit.serverMaxConcurrentStreams,
+        minerConfigured: config.miner.enabled,
+      }),
+      "utf8"
+    );
+    sendBuffer(res, method, body, "application/json; charset=utf-8", "no-store");
     return;
   }
 
@@ -361,8 +508,113 @@ const server = http.createServer((req, res) => {
     return;
   }
 
-  const extra = config.cspEnabled ? { "Content-Security-Policy": CSP_HEADER } : undefined;
-  sendBuffer(res, method, HTML_BUF, "text/html; charset=utf-8", "public, max-age=300", extra);
+  const cspHeaders = config.cspEnabled ? { "Content-Security-Policy": CSP_HEADER } : undefined;
+
+  if (
+    !config.tarpit.serverTarpit ||
+    method === "HEAD" ||
+    activeStreams >= config.tarpit.serverMaxConcurrentStreams
+  ) {
+    sendBuffer(res, method, HTML_BUF, "text/html; charset=utf-8", "public, max-age=300", cspHeaders);
+    return;
+  }
+
+  req.socket?.setNoDelay(true);
+  res.writeHead(200, {
+    "Content-Type": "text/html; charset=utf-8",
+    "Cache-Control": "no-store, no-cache, must-revalidate",
+    "X-Accel-Buffering": "no",
+    ...cspHeaders,
+  });
+  res.write(STREAM_HEAD_BUF);
+
+  activeStreams += 1;
+
+  const generator = createGenerator(
+    pathname,
+    ACTIVE_CORPUS,
+    config.tarpit.linkFrequency,
+    config.tarpit.paragraphWords
+  );
+
+  let wordsSent = 0;
+  let chunkTimer = null;
+  let timeoutTimer = null;
+  let done = false;
+
+  const cleanup = (closeResponse) => {
+    if (done) return;
+    done = true;
+
+    if (chunkTimer) {
+      clearTimeout(chunkTimer);
+      chunkTimer = null;
+    }
+    if (timeoutTimer) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+    streamAborters.delete(abortStream);
+    activeStreams = Math.max(0, activeStreams - 1);
+
+    if (closeResponse && !res.writableEnded && !res.destroyed) {
+      try {
+        res.end(`${generator.closeParagraph()}${PAGE_TAIL}`);
+      } catch {
+        // Socket may already be closed by peer.
+      }
+    }
+  };
+
+  const abortStream = () => cleanup(true);
+  streamAborters.add(abortStream);
+
+  req.on("close", () => cleanup(false));
+  res.on("close", () => cleanup(false));
+  res.on("error", () => cleanup(false));
+
+  if (config.tarpit.serverStreamTimeoutSec > 0) {
+    timeoutTimer = setTimeout(() => {
+      cleanup(true);
+    }, config.tarpit.serverStreamTimeoutSec * 1000);
+    timeoutTimer.unref?.();
+  }
+
+  const sendNext = () => {
+    if (done || res.writableEnded || res.destroyed) {
+      cleanup(false);
+      return;
+    }
+
+    let count = config.tarpit.wordsPerTick;
+    if (config.tarpit.maxWords > 0) {
+      const remaining = config.tarpit.maxWords - wordsSent;
+      if (remaining <= 0) {
+        cleanup(true);
+        return;
+      }
+      count = Math.min(count, remaining);
+    }
+
+    const chunk = generator.nextChunk(count);
+    wordsSent += count;
+
+    try {
+      res.write(chunk);
+    } catch {
+      cleanup(false);
+      return;
+    }
+
+    if (config.tarpit.maxWords > 0 && wordsSent >= config.tarpit.maxWords) {
+      cleanup(true);
+      return;
+    }
+
+    chunkTimer = setTimeout(sendNext, config.tarpit.wordIntervalMs);
+  };
+
+  sendNext();
 });
 
 let shuttingDown = false;
@@ -370,6 +622,9 @@ function shutdown(signal) {
   if (shuttingDown) return;
   shuttingDown = true;
   console.log(`[server] Received ${signal}, shutting down...`);
+  for (const abort of Array.from(streamAborters)) {
+    abort();
+  }
   server.close(() => {
     process.exit(0);
   });
@@ -380,8 +635,9 @@ process.on("SIGINT", () => shutdown("SIGINT"));
 process.on("SIGTERM", () => shutdown("SIGTERM"));
 
 server.listen(config.port, config.host, () => {
+  const mode = config.tarpit.serverTarpit ? "server-tarpit" : "static-memory";
   console.log(
     `[server] Listening on http://${config.host}:${config.port} ` +
-      `(static-memory, miner=${config.miner.enabled ? "configured" : "disabled"})`
+      `(${mode}, miner=${config.miner.enabled ? "configured" : "disabled"})`
   );
 });
