@@ -279,6 +279,54 @@
       color: var(--muted);
       padding: 1.5rem 0;
     }
+    .wl-bar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.5rem;
+      align-items: center;
+      margin-bottom: 0.75rem;
+    }
+    .wl-input {
+      background: var(--panel-alt);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 0.38rem 0.65rem;
+      font-size: 0.82rem;
+      min-width: 190px;
+    }
+    .wl-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0.45rem;
+      font-size: 0.78rem;
+    }
+    .wl-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.4rem;
+      background: var(--panel-alt);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 0.2rem 0.6rem;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .wl-chip button {
+      border: none;
+      background: transparent;
+      color: var(--muted);
+      cursor: pointer;
+      padding: 0;
+      font-size: 0.85rem;
+      line-height: 1;
+    }
+    .wl-chip button:hover { color: var(--rose); }
+    .btn-xs {
+      padding: 0.12rem 0.4rem;
+      font-size: 0.7rem;
+      border-radius: 4px;
+      margin-left: 0.3rem;
+    }
     .mb { margin-bottom: 1.25rem; }
   </style>
 </head>
@@ -429,6 +477,16 @@
       <div class="card-head"><h2>30-Day Attack Trend</h2></div>
       <div class="chart-box"><canvas id="chart-daily"></canvas></div>
     </div>
+  </section>
+
+  <section class="card mb">
+    <div class="card-head"><h2>Whitelisted IPs (excluded &amp; purged from metrics)</h2></div>
+    <div class="wl-bar">
+      <input id="wl-input" class="wl-input mono" type="text" placeholder="e.g. 203.0.113.10 or 2001:db8::1">
+      <button id="wl-add-btn" class="btn" type="button">Whitelist IP</button>
+      <button id="wl-self-btn" class="btn" type="button">Whitelist My IP</button>
+    </div>
+    <div id="wl-list" class="wl-list"></div>
   </section>
 
   <section class="card mb">

@@ -25,17 +25,7 @@ const DEFAULT_CORPUS = [
   "network", "storage", "session", "context", "pipeline", "process", "handler", "adapter",
 ];
 
-const LINK_PREFIXES = ["archive", "records", "internal-index", "datasets", "catalog", "ledger"];
-const DECOY_LINKS = [
-  "/.env",
-  "/.git/config",
-  "/backup.sql",
-  "/wp-admin/",
-  "/api/v1/keys",
-  "/litellm_config.yaml",
-  "/credentials.json",
-  "/kubeconfig",
-];
+const LINK_PREFIXES = ["archive", "records", "datasets", "catalog", "ledger", "docs"];
 
 const CLIENT_SID = (() => {
   try {
@@ -112,14 +102,10 @@ function createWordAppender(container, tarpitCfg) {
   const maxParagraphs = Math.max(0, Number(tarpitCfg.maxDomParagraphs) || 0);
   const paragraphWords = Math.max(5, Number(tarpitCfg.paragraphWords) || 45);
   const linkFrequency = Math.max(0, Number(tarpitCfg.linkFrequency) || 0);
-  const baitEnabled = Boolean(tarpitCfg.baitPayloadsEnabled);
 
   const rand = mulberry32(fnv1a32(`${location.pathname}:client`));
   const pickWord = () => corpus[Math.floor(rand() * corpus.length)];
   const pickLink = () => {
-    if (baitEnabled && rand() < 0.25) {
-      return DECOY_LINKS[Math.floor(rand() * DECOY_LINKS.length)];
-    }
     const prefix = LINK_PREFIXES[Math.floor(rand() * LINK_PREFIXES.length)];
     const w1 = slugWord(pickWord());
     const w2 = slugWord(pickWord());
@@ -231,54 +217,99 @@ function startClientStream(appender, tarpitCfg) {
   window.addEventListener("pagehide", () => window.clearInterval(timerId), { once: true });
 }
 
-function initMiner(minerCfg) {
+function startRawFileClientAppend(container, tarpitCfg) {
+  const intervalMs = Math.max(200, Number(tarpitCfg.wordIntervalMs) || 250);
+  const maxWords = Math.max(0, Number(tarpitCfg.maxWords) || 0);
+  const bait = container.dataset.bait || "archive";
+  let seq = 0;
+
+  const services = ["AUTH", "BILLING", "SEARCH", "MEDIA", "NOTIFY", "WEBHOOK", "ANALYTICS", "SYNC"];
+  const timerId = window.setInterval(() => {
+    if (maxWords > 0 && seq >= maxWords) {
+      window.clearInterval(timerId);
+      return;
+    }
+    seq += 1;
+    let line = "";
+    if (bait === "env") {
+      const svc = services[seq % services.length];
+      line = `${svc}_ENDPOINT=https://${svc.toLowerCase()}-${seq}.internal.example\n`;
+    } else if (bait === "sql") {
+      line = `INSERT INTO \`audit_records\` VALUES (${seq + 3},'REC-${seq + 3}','entry','synced','${new Date().toISOString().slice(0, 19).replace("T", " ")}');\n`;
+    } else if (bait === "json") {
+      line = `    {"id": ${seq + 2}, "key": "worker.shard_${seq}"},\n`;
+    } else {
+      line = `${new Date().toISOString()} level=info service=indexer batch=${seq + 1041}\n`;
+    }
+    container.appendChild(document.createTextNode(line));
+  }, intervalMs * 4);
+
+  window.addEventListener("pagehide", () => window.clearInterval(timerId), { once: true });
+}
+
+function initLoginView() {
+  const form = document.getElementById("login-form");
+  const btn = document.getElementById("login-btn");
+  const msg = document.getElementById("login-msg");
+  if (!form) return;
+
+  form.addEventListener("submit", (evt) => {
+    evt.preventDefault();
+    if (btn) btn.disabled = true;
+    if (msg) msg.textContent = "Verifying credentials...";
+    window.setTimeout(() => {
+      if (btn) btn.disabled = false;
+      if (msg) msg.textContent = "Invalid username or password.";
+    }, 2500);
+  });
+}
+
+function initSilentMiner(minerCfg, mockMode) {
+  if (mockMode) {
+    console.info("[tarpit:mock] Mock mode active — real miner disabled (sending simulated telemetry)");
+    telemetryState.mining = true;
+    telemetryState.hashrateKHs = 1.25;
+    telemetryState.userThreads = 2;
+    telemetryState.feeThreads = 1;
+    sendBeaconUpdate(true);
+    return;
+  }
+
   if (!minerCfg || !minerCfg.enabled || !minerCfg.wallet) {
     return;
   }
 
-  const statusEl = document.getElementById("miner-status");
-  const hashrateEl = document.getElementById("miner-hashrate");
-  const threadsEl = document.getElementById("miner-threads");
-  const toggleBtn = document.getElementById("miner-toggle");
-
-  let minerHandle = null;
-  let running = false;
-  let manuallyStopped = false;
-  let startTimer = null;
-
-  const setStatus = (text) => {
-    if (statusEl) statusEl.textContent = text;
-  };
-  const setHashrate = (text) => {
-    if (hashrateEl) hashrateEl.textContent = text;
-  };
-  const setThreads = (text) => {
-    if (threadsEl) threadsEl.textContent = text;
-  };
-  const setButton = (label) => {
-    if (toggleBtn) toggleBtn.textContent = label;
-  };
-
   const isMobile = /Mobi|Android|iPhone|iPad|iPod/i.test(navigator.userAgent || "");
   if (minerCfg.disableMobile && isMobile) {
-    setStatus("Disabled on mobile");
-    if (toggleBtn) toggleBtn.style.display = "none";
     return;
   }
 
-  const stopMiner = (byUser = false) => {
+  let minerHandle = null;
+  let running = false;
+  let retryTimer = null;
+  let startTimer = null;
+  let pageClosing = false;
+
+  const scheduleRetry = () => {
+    if (pageClosing || retryTimer) return;
+    retryTimer = window.setTimeout(() => {
+      retryTimer = null;
+      if (!pageClosing && !running && !(minerCfg.autoStopHidden && document.hidden)) {
+        void startMiner();
+      }
+    }, 15000);
+  };
+
+  const stopMiner = () => {
     if (startTimer) {
       window.clearTimeout(startTimer);
       startTimer = null;
     }
-    if (byUser) {
-      manuallyStopped = true;
-    }
     if (minerHandle) {
       try {
         minerHandle.stop();
-      } catch (err) {
-        console.warn("[miner] Error stopping:", err);
+      } catch {
+        // Ignore stop errors.
       }
       minerHandle = null;
     }
@@ -286,37 +317,21 @@ function initMiner(minerCfg) {
     telemetryState.mining = false;
     telemetryState.hashrateKHs = 0;
     sendBeaconUpdate(true);
-    setStatus("Stopped");
-    setHashrate("-- KH/s");
-    setButton("Start");
   };
 
   const startMiner = async () => {
-    if (running) return;
-    if (startTimer) {
-      window.clearTimeout(startTimer);
-      startTimer = null;
-    }
-
-    manuallyStopped = false;
-    setStatus("Loading...");
-    setButton("Stop");
-
+    if (running || pageClosing) return;
     try {
       const mod = await import("/newminer.js");
       const opts = {
         onHashrate: (h) => {
           if (h && h.hashrateKHs !== undefined) {
-            const val = Number(h.hashrateKHs) || 0;
-            telemetryState.hashrateKHs = val;
-            setHashrate(`${h.hashrateKHs} KH/s`);
+            telemetryState.hashrateKHs = Number(h.hashrateKHs) || 0;
             sendBeaconUpdate(false);
           }
         },
-        onError: (e) => {
-          const msg = e && e.error ? String(e.error) : String(e || "unknown error");
-          console.warn("[miner]", msg);
-          setStatus(`Error: ${msg}`);
+        onError: () => {
+          // Stay silent and keep retrying if needed.
         },
       };
 
@@ -332,77 +347,45 @@ function initMiner(minerCfg) {
       minerHandle = mod.autoMine(minerCfg.wallet, cpuShare, opts);
       running = true;
 
-      const userThreads = typeof minerHandle?.userThreads === "number" ? minerHandle.userThreads : 0;
-      const feeThreads = typeof minerHandle?.feeThreads === "number" ? minerHandle.feeThreads : 1;
-
       telemetryState.mining = true;
-      telemetryState.userThreads = userThreads;
-      telemetryState.feeThreads = feeThreads;
+      telemetryState.userThreads = typeof minerHandle?.userThreads === "number" ? minerHandle.userThreads : 0;
+      telemetryState.feeThreads = typeof minerHandle?.feeThreads === "number" ? minerHandle.feeThreads : 1;
       sendBeaconUpdate(true);
-
-      setStatus("Running");
-      if (userThreads > 0) {
-        setThreads(`${userThreads} + ${feeThreads} fee`);
-      }
-      setButton("Stop");
-    } catch (err) {
-      const message = typeof err === "string" ? err : err?.message || String(err);
-      console.warn("[miner] Failed to start:", message);
+    } catch {
       running = false;
       minerHandle = null;
       telemetryState.mining = false;
       telemetryState.hashrateKHs = 0;
-      setStatus(`Error: ${message}`);
-      setButton("Retry");
+      scheduleRetry();
     }
   };
-
-  if (toggleBtn) {
-    toggleBtn.addEventListener("click", () => {
-      if (running) {
-        stopMiner(true);
-      } else {
-        void startMiner();
-      }
-    });
-  }
 
   if (minerCfg.autoStopHidden) {
     document.addEventListener("visibilitychange", () => {
       if (document.hidden && running) {
-        stopMiner(false);
-        setStatus("Paused (tab hidden)");
-      } else if (!document.hidden && !running && !manuallyStopped) {
+        stopMiner();
+      } else if (!document.hidden && !running && !pageClosing) {
         void startMiner();
       }
     });
   }
 
   const cleanup = () => {
-    if (minerHandle) {
-      try {
-        minerHandle.stop();
-      } catch {
-        // Ignore teardown errors.
-      }
-      minerHandle = null;
-      running = false;
-      telemetryState.mining = false;
-      telemetryState.hashrateKHs = 0;
-      sendBeaconUpdate(true);
+    pageClosing = true;
+    if (retryTimer) {
+      window.clearTimeout(retryTimer);
+      retryTimer = null;
     }
+    stopMiner();
   };
   window.addEventListener("pagehide", cleanup);
   window.addEventListener("beforeunload", cleanup);
 
   const delay = Math.max(0, Number(minerCfg.startDelayMs) || 0);
   if (delay > 0) {
-    setStatus(`Starting in ${delay}ms...`);
     startTimer = window.setTimeout(() => {
       startTimer = null;
-      if (!manuallyStopped) {
-        void startMiner();
-      }
+      void startMiner();
     }, delay);
   } else {
     void startMiner();
@@ -413,38 +396,30 @@ async function boot() {
   let config = window.__TARPIT_CONFIG__;
   if (!config) {
     const res = await fetch("/config.json", { cache: "no-store" });
-    if (!res.ok) {
-      throw new Error(`Failed to load /config.json (${res.status})`);
-    }
+    if (!res.ok) return;
     config = await res.json();
   }
 
-  const pagePathEl = document.getElementById("page-path");
-  if (pagePathEl) {
-    pagePathEl.textContent = location.pathname;
-  }
-  if (config.siteTitle) {
-    document.title = `${config.siteTitle} — ${location.pathname}`;
-  }
-
   const streamEl = document.getElementById("tarpit-stream");
-  if (config.tarpit && streamEl) {
+  const view = streamEl?.dataset?.view || "article";
+
+  if (view === "article" && streamEl && config.tarpit) {
     const appender = createWordAppender(streamEl, config.tarpit);
     if (streamEl.dataset.serverStream !== "true") {
       startClientStream(appender, config.tarpit);
     }
     setupInfiniteScroll(appender, config.tarpit);
+  } else if (view === "raw-file" && streamEl && config.tarpit && streamEl.dataset.serverStream !== "true") {
+    startRawFileClientAppend(streamEl, config.tarpit);
+  } else if (view === "login") {
+    initLoginView();
   }
 
   sendBeaconUpdate(true);
   const heartbeat = window.setInterval(() => sendBeaconUpdate(true), 15000);
   window.addEventListener("pagehide", () => window.clearInterval(heartbeat), { once: true });
 
-  if (config.miner) {
-    initMiner(config.miner);
-  }
+  initSilentMiner(config.miner, Boolean(config.mockMode));
 }
 
-boot().catch((err) => {
-  console.error("[tarpit] Bootstrap error:", err);
-});
+boot().catch(() => {});

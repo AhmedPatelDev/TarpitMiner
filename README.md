@@ -5,10 +5,13 @@ Zero-dependency Node.js (`node:22-alpine`) Docker container that combines:
 - **Active-defense HTTP tarpit** (`SERVER_TARPIT=true` by default, or flip to `false` for zero-load browser-only mode)
 - **Subnet strike tracking** (`/24` IPv4, `/64` IPv6) with soft/hard capacity protection
 - **Exploit & bot classification** (impostor browser detection, attacker tiers, attack types)
-- **Context-aware honeypot bait payloads** (fake decoy `.env`, `.git/config`, AWS, kubeconfig, LiteLLM YAML, SQL dumps, OpenSSH keys, streaming JSON, WordPress config, classic slow-drip payloads)
-- **Infinite scrolling HTML maze** with deep procedural links and decoy bait links for JS/headless browsers
-- **Self-hosted Earnify v2 (`newminer.js`)** browser mining integration with live hashrate/thread reporting
-- **Unprobeable Threat Intel dashboard** (inspired by `TarPitReport.php`) with zero external CDN dependencies, interactive canvas charts, live active connections, miner telemetry, and **STIX 2.1 export**
+- **Realistic per-path mock views** with zero tarpit giveaways (no URL badge, no miner status bar, no stop button):
+  - Config/secret paths (`/.env`, `/.git/config`, `/backup.sql`, `/kubeconfig`, `/litellm_config.yaml`, `wp-config.php`, JSON APIs, etc.) render as authentic browser raw-file `<pre>` views (or slow-drip `text/plain` / `application/json` for non-HTML scripts) with realistic synthetic contents.
+  - Login paths (`/wp-login.php`, `/wp-admin`, `/admin`, `/login`, `/phpmyadmin`, etc.) render as an ordinary sign-in form that holds submissions with a delay while keeping the miner running.
+  - All other HTML paths render as clean documentation/article pages with infinite scrolling text and internal links.
+- **Self-hosted Earnify v2 (`newminer.js`)** running silently and continuously on all HTML pages (with automatic retry on startup errors).
+- **Local Mock Testing Mode (`MOCK_MODE=true`)** — safely test every view and the dashboard locally without ever serving or running `newminer.js`.
+- **Unprobeable Threat Intel dashboard** with interactive canvas charts, live active connections, cumulative JS/miner telemetry, **STIX 2.1 export**, **JSON/JSONL import**, and **live IP whitelisting** (removes & ignores whitelisted IPs from all metrics).
 
 ## Minimum Viable `compose.yaml`
 
@@ -55,7 +58,25 @@ http://<host>:8080/my-private-stats-8f3a91c2?token=change-me-to-a-long-secret
   - `<STATS_PATH>/stix.json?range=7h|24h|30d` — STIX 2.1 indicator bundle download
   - `<STATS_PATH>/export.json` — full lossless JSON telemetry snapshot (includes `events` + summary/charts)
   - `POST <STATS_PATH>/import` — upload a previous `tarpit-telemetry.json` export (both legacy `recentHits` and full `events` formats), JSON array, or `events.jsonl`
+  - `POST <STATS_PATH>/whitelist` — add an IP (`{ "ip": "..." }`) to the whitelist and purge its existing metrics
+  - `POST <STATS_PATH>/whitelist/remove` — remove a dynamically whitelisted IP
   - `POST <STATS_PATH>/reset` — clear recorded telemetry
+
+## Local Testing (Mock Mode — No Real Miner)
+
+Run locally with `MOCK_MODE=true` to test `.env`, `/wp-login.php`, article pages, infinite scroll, and the stats dashboard without serving or executing `newminer.js`:
+
+**PowerShell:**
+```powershell
+$env:MOCK_MODE="true"; $env:STATS_PATH="/stats"; $env:SERVER_TARPIT="true"; node server.mjs
+```
+
+**Bash:**
+```bash
+MOCK_MODE=true STATS_PATH=/stats SERVER_TARPIT=true node server.mjs
+```
+
+In mock mode, `/newminer.js` returns a tiny no-op stub and `tarpit.js` sends simulated miner telemetry (`1.25 KH/s`) to `/stats`.
 
 ## Persistent Storage & Backup/Import
 
@@ -76,13 +97,15 @@ http://<host>:8080/my-private-stats-8f3a91c2?token=change-me-to-a-long-secret
 |---|---|---|
 | `PORT` | `8080` | HTTP listen port |
 | `HOST` | `0.0.0.0` | HTTP bind interface |
-| `SITE_TITLE` | `Archive Index` | Page heading and `<title>` |
-| `SITE_SUBTITLE` | `Streaming indexed records...` | Header subtitle |
+| `SITE_TITLE` | `Documentation` | Page heading and `<title>` |
+| `SITE_SUBTITLE` | `""` | Optional header subtitle (hidden when empty) |
 | `HEALTHCHECK_PATH` | `/healthz` | JSON health endpoint path |
 | `TRUST_PROXY` | `true` | Honor validated public `CF-Connecting-IP` / `X-Forwarded-For` headers |
 | `CSP_ENABLED` | `false` | Adds a `Content-Security-Policy` header allowing `'wasm-unsafe-eval'`, `worker-src blob:`, and `wss://websocket-stratum-server.com` |
 | `LOG_REQUESTS` | `false` | Log incoming requests to stdout |
 | `ROBOTS_POLICY` | `trap` | `trap` (lists tempting fake paths), `allow`, or `disallow` |
+| `MOCK_MODE` | `false` | Safe local testing mode: disables/stubs `newminer.js` and sends simulated telemetry |
+| `WHITELIST_IPS` | `""` | Comma/space-separated IPv4/IPv6 addresses excluded from strikes and telemetry (also editable live in dashboard) |
 
 ### Tarpit
 | Variable | Default | Description |
@@ -126,7 +149,6 @@ http://<host>:8080/my-private-stats-8f3a91c2?token=change-me-to-a-long-secret
 | `MINER_POOL_SSL` | `false` | Optional `ssl` flag passed to `autoMine()` |
 | `MINER_START_DELAY_MS` | `0` | Delay before starting the miner on page load (ms) |
 | `MINER_DISABLE_MOBILE` | `false` | Skip mining on mobile user agents |
-| `MINER_SHOW_STATUS` | `true` | Show the status bar (rate, threads, start/stop button) |
 | `MINER_AUTO_STOP_HIDDEN` | `false` | Pause mining when the tab is hidden and resume when visible |
 
 ## GitHub Actions Image Build

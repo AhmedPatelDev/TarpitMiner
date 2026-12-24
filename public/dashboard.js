@@ -373,9 +373,73 @@
       values.map((v) => `<option value="${esc(v)}"${v === keep ? " selected" : ""}>${esc(v)}</option>`).join("");
   }
 
+  function renderWhitelist(whitelist, viewerIp) {
+    const selfBtn = document.getElementById("wl-self-btn");
+    if (selfBtn) {
+      selfBtn.dataset.ip = viewerIp || "";
+      selfBtn.textContent = viewerIp ? `Whitelist My IP (${viewerIp})` : "Whitelist My IP";
+      selfBtn.disabled = !viewerIp;
+    }
+
+    const listEl = document.getElementById("wl-list");
+    if (!listEl) return;
+    const envSet = new Set(whitelist?.envIps || []);
+    const all = whitelist?.ips || [];
+    if (!all.length) {
+      listEl.innerHTML = '<span style="color:#64748b">No whitelisted IPs yet.</span>';
+      return;
+    }
+    listEl.innerHTML = all
+      .map((ip) => {
+        const isEnv = envSet.has(ip);
+        return `<span class="wl-chip">${esc(ip)}${
+          isEnv ? ' <span style="color:#64748b">(env)</span>' : ` <button type="button" data-wl-remove="${esc(ip)}" title="Remove">✕</button>`
+        }</span>`;
+      })
+      .join("");
+  }
+
+  async function addWhitelistIp(ip) {
+    const clean = String(ip || "").trim();
+    if (!clean) return;
+    try {
+      const res = await fetch(withToken("/whitelist"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ip: clean }),
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok || !result.ok) {
+        throw new Error(result.error || `HTTP ${res.status}`);
+      }
+      document.getElementById("wl-input").value = "";
+      await fetchData();
+    } catch (err) {
+      alert(`Failed to whitelist IP: ${err?.message || err}`);
+    }
+  }
+
+  async function removeWhitelistIp(ip) {
+    try {
+      const res = await fetch(withToken("/whitelist/remove"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ ip }),
+      });
+      const result = await res.json().catch(() => ({}));
+      if (!res.ok || !result.ok) {
+        throw new Error(result.error || `HTTP ${res.status}`);
+      }
+      await fetchData();
+    } catch (err) {
+      alert(`Failed to remove IP: ${err?.message || err}`);
+    }
+  }
+
   function render(data) {
     lastData = data;
     const s = data.summary;
+    renderWhitelist(data.whitelist, data.viewerIp);
 
     document.getElementById("since-meta").textContent = s.since
       ? `Tracking since ${s.since.replace("T", " ").slice(0, 19)} UTC · Updated ${data.generatedAt.slice(11, 19)} UTC`
@@ -437,7 +501,7 @@
       activeBody.innerHTML = data.activeConnections
         .map(
           (conn) => `<tr>
-            <td class="mono">${esc(conn.ip)}<br><span style="color:#64748b">${esc(conn.subnet)}</span></td>
+            <td class="mono">${esc(conn.ip)} <button type="button" class="btn btn-xs" data-wl-add="${esc(conn.ip)}" title="Whitelist and remove from metrics">Ignore</button><br><span style="color:#64748b">${esc(conn.subnet)}</span></td>
             <td class="mono">${esc(conn.host)}</td>
             <td><span class="badge">${esc(trunc(conn.path, 42))}</span></td>
             <td>${esc(conn.attackType)}</td>
@@ -474,7 +538,7 @@
             <td class="mono">${esc(hit.timestamp.replace("T", " ").slice(0, 19))}</td>
             <td class="mono">${esc(hit.host)}</td>
             <td><span class="badge">${esc(trunc(hit.path, 40))}</span></td>
-            <td class="mono">${esc(hit.ip)} ${flags.join(" ")}</td>
+            <td class="mono">${esc(hit.ip)} ${flags.join(" ")} <button type="button" class="btn btn-xs" data-wl-add="${esc(hit.ip)}" title="Whitelist and remove from metrics">Ignore</button></td>
             <td>${esc(hit.city)}, ${esc(hit.country)}<br><span style="color:#64748b;font-size:0.75rem">${esc(hit.isp)}</span></td>
             <td>${esc(hit.attackType)}<br><span class="mono" style="color:#64748b">${esc(hit.payload)} · ${esc(hit.status)}</span> ${statusBadge}</td>
             <td class="text-right mono">${formatDuration(hit.durationSeconds)}</td>
@@ -575,6 +639,31 @@
       input.value = "";
       btn.textContent = originalLabel;
       btn.disabled = false;
+    }
+  });
+
+  document.getElementById("wl-add-btn").addEventListener("click", () => {
+    void addWhitelistIp(document.getElementById("wl-input").value);
+  });
+  document.getElementById("wl-input").addEventListener("keydown", (evt) => {
+    if (evt.key === "Enter") {
+      evt.preventDefault();
+      void addWhitelistIp(evt.currentTarget.value);
+    }
+  });
+  document.getElementById("wl-self-btn").addEventListener("click", (evt) => {
+    const ip = evt.currentTarget.dataset.ip || "";
+    if (ip) void addWhitelistIp(ip);
+  });
+  document.addEventListener("click", (evt) => {
+    const addBtn = evt.target.closest("[data-wl-add]");
+    if (addBtn) {
+      void addWhitelistIp(addBtn.getAttribute("data-wl-add"));
+      return;
+    }
+    const remBtn = evt.target.closest("[data-wl-remove]");
+    if (remBtn) {
+      void removeWhitelistIp(remBtn.getAttribute("data-wl-remove"));
     }
   });
 

@@ -8,13 +8,15 @@ COPY public/ ./public/
 
 ENV PORT=8080 \
     HOST=0.0.0.0 \
-    SITE_TITLE="Archive Index" \
-    SITE_SUBTITLE="Streaming indexed records..." \
+    SITE_TITLE="Documentation" \
+    SITE_SUBTITLE="" \
     HEALTHCHECK_PATH="/healthz" \
     TRUST_PROXY="true" \
     CSP_ENABLED="false" \
     LOG_REQUESTS="false" \
     ROBOTS_POLICY="trap" \
+    MOCK_MODE="false" \
+    WHITELIST_IPS="" \
     SERVER_TARPIT="true" \
     SERVER_STREAM_TIMEOUT_SEC="300" \
     SERVER_MAX_CONCURRENT_STREAMS="200" \
@@ -46,7 +48,6 @@ ENV PORT=8080 \
     MINER_POOL_SSL="false" \
     MINER_START_DELAY_MS="0" \
     MINER_DISABLE_MOBILE="false" \
-    MINER_SHOW_STATUS="true" \
     MINER_AUTO_STOP_HIDDEN="false"
 
 RUN mkdir -p /data && chown node:node /data
