@@ -63,7 +63,7 @@ function parseEnum(value, allowed, fallback) {
 function normalizePath(value, fallback, stripTrailing = false) {
   let raw = String(value || "").trim();
   if (!raw) return fallback;
-  if (!raw.startsWith("/")) raw = `/${raw}`;
+  raw = `/${raw.replace(/^\/+/, "")}`;
   if (stripTrailing && raw.length > 1) {
     raw = raw.replace(/\/+$/, "");
   }
@@ -543,7 +543,8 @@ const server = http.createServer((req, res) => {
 
   let parsedUrl;
   try {
-    parsedUrl = new URL(req.url || "/", `http://${req.headers.host || "localhost"}`);
+    const safeReqUrl = String(req.url || "/").replace(/^\/+/, "/");
+    parsedUrl = new URL(safeReqUrl, `http://${req.headers.host || "localhost"}`);
   } catch {
     res.writeHead(400, { "Content-Type": "text/plain; charset=utf-8" });
     res.end("Bad Request\n");
